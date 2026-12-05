@@ -59,14 +59,13 @@ struct NotebookScreen: View {
         }
         .tint(NotebookTheme.controlTint.color)
         .preferredColorScheme(.light)
-        .toolbarColorScheme(.light, for: .statusBar)
+        .modifier(NotebookStatusBarScheme(model: session.statusBarModel))
         .sheet(isPresented: $showsRecoveryCopies, onDismiss: session.endRecoveryCopiesPresentation) {
             NotebookRecoveryView(session: session)
         }
         .notebookChromePresentation(showsRecoveryCopies, chrome: session.writingChrome)
         .modifier(NotebookPageDeletionAlert(
-            prompt: session.pageDeletionPrompt, gate: session.gateModel, commands: session.commandModel,
-            chrome: session.writingChrome
+            prompt: session.pageDeletionPrompt, gate: session.gateModel, commands: session.commandModel
         ))
         .background {
             NotebookWindowSceneReader { scene in
@@ -131,5 +130,26 @@ private struct NotebookWritingCommands: View {
         .accessibilityHidden(true)
         // Focus keeps the status bar but lets the home indicator fade over the page.
         .persistentSystemOverlays(chrome.mode == .focus ? .hidden : .automatic)
+    }
+}
+
+/// Whether the status bar lies over the near-black below the last page rather than over paper.
+@MainActor
+final class NotebookStatusBarModel: ObservableObject {
+    @Published private(set) var isOverDarkBackdrop = false
+
+    func update(isOverDarkBackdrop: Bool) {
+        guard isOverDarkBackdrop != self.isOverDarkBackdrop else { return }
+        self.isOverDarkBackdrop = isOverDarkBackdrop
+    }
+}
+
+/// Dark status-bar text over the paper, light over the near-black below it. Only this modifier
+/// follows the model, so the change never redraws the screen it is applied to.
+struct NotebookStatusBarScheme: ViewModifier {
+    @ObservedObject var model: NotebookStatusBarModel
+
+    func body(content: Content) -> some View {
+        content.toolbarColorScheme(model.isOverDarkBackdrop ? .dark : .light, for: .statusBar)
     }
 }

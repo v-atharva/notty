@@ -26,6 +26,7 @@ struct NotebookCanvas: UIViewControllerRepresentable {
         controller.reserveHistoryAction = { [weak session] in
             session?.reserveHistoryAction(ownerID: seed.ownerID) ?? false
         }
+        controller.onStatusBarBackdropChange = { [weak session] in session?.statusBarModel.update(isOverDarkBackdrop: $0) }
         controller.onUndoAvailabilityChange = { [weak session] availability in
             session?.updateUndoAvailability(availability, ownerID: seed.ownerID)
         }
@@ -54,7 +55,8 @@ struct NotebookCanvas: UIViewControllerRepresentable {
                 applyPageCount: { [weak controller] in controller?.setPageCount($0) },
                 applyRequestedPageCount: { [weak controller] in controller?.setPageCount($0, bringingIntoView: true) },
                 deletePage: { [weak controller] in controller?.deletePage($0) ?? false },
-                mostVisiblePage: { [weak controller] in controller?.mostVisiblePage },
+                mostVisiblePage: { [weak controller] in controller?.pageToOfferForDeletion() },
+                markPage: { [weak controller] in controller?.markPageForDeletion($0) },
                 currentAvailability: { [weak controller] in controller?.currentUndoAvailability ?? .unavailable },
                 retire: { [weak controller] in controller?.tearDown() }
             )

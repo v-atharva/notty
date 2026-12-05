@@ -1304,7 +1304,7 @@ final class NotebookToolbarHostTests: XCTestCase {
         let actions = NotebookToolbarActions(store: store)
         func eraser() throws -> UIView {
             func find(_ view: UIView) -> UIView? {
-                (view is NotebookEraserMenuButton ? view : nil) ?? view.subviews.lazy.compactMap(find).first
+                (view is NotebookEraserKeyView ? view : nil) ?? view.subviews.lazy.compactMap(find).first
             }
             return try XCTUnwrap(find(host))
         }
@@ -1353,6 +1353,23 @@ final class NotebookToolbarHostTests: XCTestCase {
         }
     }
 
+    /// A finger that rests on the eraser key and then drags scrolls the tool strip, as from any
+    /// other key: the strip may take back a touch it handed to the key, which a control never
+    /// gives up.
+    func testTheToolStripTakesBackATouchRestingOnTheEraserKey() async throws {
+        let fixture = try await NotebookTestFixtures.mountToolbarHost()
+        defer { fixture.close() }
+        try await settle(fixture.host)
+        func eraser(_ view: UIView) -> UIView? {
+            (view is NotebookEraserKeyView ? view : nil) ?? view.subviews.lazy.compactMap(eraser).first
+        }
+        let key = try XCTUnwrap(eraser(fixture.host))
+        let strip = try toolStrip(in: fixture)
+        XCTAssertTrue(strip.canCancelContentTouches)
+        XCTAssertFalse(key is UIControl)
+        XCTAssertTrue(strip.touchesShouldCancel(in: key), "A drag from the eraser key scrolls the strip.")
+    }
+
     /// In a window too short for the tool column, the column scrolls vertically within the rail,
     /// which keeps inside the window; it lays out exactly the slots the rail measured.
     func testAShortSideRailScrollsItsColumnsVertically() async throws {
@@ -1369,7 +1386,7 @@ final class NotebookToolbarHostTests: XCTestCase {
         let frame = toolbarFrame(for: store.toolbar, in: host.bounds)
         XCTAssertTrue(host.bounds.insetBy(dx: 11.5, dy: 11.5).contains(frame), "The rail keeps inside the window.")
         func eraser(_ view: UIView) -> UIView? {
-            (view is NotebookEraserMenuButton ? view : nil) ?? view.subviews.lazy.compactMap(eraser).first
+            (view is NotebookEraserKeyView ? view : nil) ?? view.subviews.lazy.compactMap(eraser).first
         }
         let key = try XCTUnwrap(eraser(host))
         let strip = try XCTUnwrap(fixture.strips.first { key.isDescendant(of: $0) })
@@ -2031,7 +2048,7 @@ final class NotebookToolbarHostTests: XCTestCase {
     /// The scrolling strip holding the tool keys.
     private func toolStrip(in fixture: NotebookToolbarHostFixture) throws -> UIScrollView {
         func eraser(_ view: UIView) -> UIView? {
-            (view is NotebookEraserMenuButton ? view : nil) ?? view.subviews.lazy.compactMap(eraser).first
+            (view is NotebookEraserKeyView ? view : nil) ?? view.subviews.lazy.compactMap(eraser).first
         }
         let key = try XCTUnwrap(eraser(fixture.host))
         return try XCTUnwrap(fixture.strips.first { key.isDescendant(of: $0) })

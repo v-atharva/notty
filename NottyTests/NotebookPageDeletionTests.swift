@@ -118,7 +118,7 @@ final class NotebookPageDeletionTests: XCTestCase {
         XCTAssertFalse(session.commandModel.state.canRedo)
 
         session.undo()
-        XCTAssertEqual(canvas.drawing, before, "The exact drawing returns.")
+        Self.assertSamePaper(canvas.drawing, before, "The exact drawing returns.")
         XCTAssertEqual(canvas.drawing.strokes.map(\.id), before.strokes.map(\.id))
         XCTAssertEqual(canvas.drawing.strokes.map(\.transform), before.strokes.map(\.transform))
         XCTAssertEqual(controller.pageCount, 12)
@@ -131,17 +131,17 @@ final class NotebookPageDeletionTests: XCTestCase {
         XCTAssertTrue(session.commandModel.state.canRedo)
 
         session.redo()
-        XCTAssertEqual(canvas.drawing, after)
+        Self.assertSamePaper(canvas.drawing, after)
         XCTAssertEqual(session.pageCount, 11)
         XCTAssertTrue(session.commandModel.state.canUndo)
         XCTAssertFalse(session.commandModel.state.canRedo)
 
         XCTAssertTrue(canvas.isFirstResponder)
         XCTAssertTrue(UIApplication.shared.sendAction(NSSelectorFromString("undo:"), to: nil, from: nil, for: nil))
-        XCTAssertEqual(canvas.drawing, before)
+        Self.assertSamePaper(canvas.drawing, before)
         XCTAssertEqual(session.pageCount, 12)
         XCTAssertTrue(UIApplication.shared.sendAction(NSSelectorFromString("redo:"), to: nil, from: nil, for: nil))
-        XCTAssertEqual(canvas.drawing, after)
+        Self.assertSamePaper(canvas.drawing, after)
         XCTAssertEqual(session.pageCount, 11)
 
         XCTAssertEqual(session.pendingEdits.map(\.snapshot.pageCount), [11, 12, 11, 12, 11],
@@ -149,6 +149,43 @@ final class NotebookPageDeletionTests: XCTestCase {
         XCTAssertEqual(session.pendingEdits.map { $0.snapshot.drawing.strokes.map(\.id) }, [
             after, before, after, before, after,
         ].map { $0.strokes.map(\.id) })
+    }
+
+    /// Ink that reached the paper after the deletion without an entry on the undo stack, as a
+    /// stroke begun while writing was open and finished after it paused does, survives undoing
+    /// and redoing the deletion: undo puts the page back around it, and the stroke, written on a
+    /// page after the deleted one, moves down with that page.
+    func testUndoAndRedoKeepInkTheUndoStackNeverRecorded() async throws {
+        let notebook = try await mount()
+        defer { notebook.close() }
+        let controller = notebook.controller
+        let canvas = controller.canvasView
+        let session = notebook.session
+        notebook.showTop(ofPage: 3)
+        let before = canvas.drawing
+        XCTAssertTrue(session.deletePage(try XCTUnwrap(session.pageDeletionTarget())))
+        var unrecorded = NotebookTestFixtures.stroke(x: 500)
+        unrecorded.transform = CGAffineTransform(translationX: 0, y: 5.5 * Self.pageHeight)
+        canvas.drawing.strokes.append(unrecorded)
+        controller.canvasViewDrawingDidChange(canvas)
+        await NotebookTestFixtures.drainMainQueue()
+        XCTAssertEqual(try XCTUnwrap(canvas.undoManager).undoMenuItemTitle, "Undo Delete Page")
+
+        session.undo()
+        XCTAssertEqual(session.pageCount, 12)
+        XCTAssertEqual(canvas.drawing.strokes.map(\.id), before.strokes.map(\.id) + [unrecorded.id])
+        XCTAssertEqual(Array(canvas.drawing.strokes.dropLast().map(\.transform)), before.strokes.map(\.transform))
+        let moved = try XCTUnwrap(canvas.drawing.strokes.last)
+        XCTAssertEqual(NotebookPaperMetrics.geometry.page(holding: Double(moved.renderBounds.midY), pageCount: 12), 6,
+            "The stroke moves down with the page it was written on.")
+
+        session.redo()
+        XCTAssertEqual(session.pageCount, 11)
+        let kept = try XCTUnwrap(canvas.drawing.strokes.first { $0.id == unrecorded.id })
+        XCTAssertEqual(kept.transform, unrecorded.transform)
+        await session.waitUntilSettled()
+        let loaded = try await NotebookRepository(rootURL: notebook.libraryRoot).load(id: notebook.id)
+        XCTAssertTrue(try XCTUnwrap(loaded).content.strokes.map(\.id).contains(unrecorded.id))
     }
 
     /// The canvas's earlier actions, PencilKit's own for each stroke, are cleared as the page is
@@ -174,7 +211,7 @@ final class NotebookPageDeletionTests: XCTestCase {
 
         XCTAssertTrue(session.deletePage(try XCTUnwrap(session.pageDeletionTarget())))
         session.undo()
-        XCTAssertEqual(canvas.drawing, before)
+        Self.assertSamePaper(canvas.drawing, before)
         XCTAssertEqual(session.pageCount, 12)
         XCTAssertFalse(manager.canUndo, "Nothing older than the deletion is left.")
         XCTAssertFalse(session.commandModel.state.canUndo)
@@ -182,13 +219,13 @@ final class NotebookPageDeletionTests: XCTestCase {
         XCTAssertFalse(canvas.canPerformAction(NSSelectorFromString("undo:"), withSender: nil), "Command-Z has nothing to undo.")
         await NotebookTestFixtures.drainMainQueue()
         XCTAssertEqual(earlier.runs, 0)
-        XCTAssertEqual(canvas.drawing, before)
+        Self.assertSamePaper(canvas.drawing, before)
         XCTAssertEqual(session.pageCount, 12)
 
         session.redo()
         await NotebookTestFixtures.drainMainQueue()
         session.undo()
-        XCTAssertEqual(canvas.drawing, before)
+        Self.assertSamePaper(canvas.drawing, before)
         XCTAssertEqual(earlier.runs, 0)
     }
 
@@ -221,7 +258,7 @@ final class NotebookPageDeletionTests: XCTestCase {
         session.undo()
         Self.assertSameInk(canvas.drawing, after)
         session.undo()
-        XCTAssertEqual(canvas.drawing, before)
+        Self.assertSamePaper(canvas.drawing, before)
         XCTAssertEqual(session.pageCount, 12)
         session.redo()
         Self.assertSameInk(canvas.drawing, after)
@@ -246,7 +283,7 @@ final class NotebookPageDeletionTests: XCTestCase {
 
         session.undo()
         session.undo()
-        XCTAssertEqual(canvas.drawing, before)
+        Self.assertSamePaper(canvas.drawing, before)
         XCTAssertEqual(session.pageCount, 12)
         XCTAssertFalse(session.commandModel.state.canUndo)
     }
@@ -275,7 +312,7 @@ final class NotebookPageDeletionTests: XCTestCase {
         session.extendPaper()
         XCTAssertEqual(session.pageCount, 10)
         session.undo()
-        XCTAssertEqual(canvas.drawing, tenPages)
+        Self.assertSamePaper(canvas.drawing, tenPages)
         XCTAssertEqual(session.pageCount, 11, "The deleted page returns beside the page added after it.")
         XCTAssertEqual(controller.pageCount, 11)
         XCTAssertEqual(controller.paperView.boundaryLayers.count, 10)
@@ -283,12 +320,12 @@ final class NotebookPageDeletionTests: XCTestCase {
         session.extendPaper()
         XCTAssertEqual(session.pageCount, 12)
         session.redo()
-        XCTAssertEqual(canvas.drawing, ninePages)
+        Self.assertSamePaper(canvas.drawing, ninePages)
         XCTAssertEqual(session.pageCount, 11, "Only the deleted page goes again.")
         XCTAssertEqual(controller.pageCount, 11)
 
         session.undo()
-        XCTAssertEqual(canvas.drawing, tenPages)
+        Self.assertSamePaper(canvas.drawing, tenPages)
         XCTAssertEqual(session.pageCount, 12, "Held to the page limit.")
         XCTAssertEqual(controller.pageCount, 12)
 
@@ -446,6 +483,10 @@ final class NotebookPageDeletionTests: XCTestCase {
         let target = try XCTUnwrap(session.pageDeletionTarget())
         XCTAssertEqual(NotebookMenuActions.deletionLabel(for: target), "Delete page 7")
         XCTAssertEqual(NotebookMenuActions.deletionLabel(for: nil), "Delete this page")
+        XCTAssertEqual(NotebookMenuActions.deletionTitle(for: target), "Delete page 7…", "The row names the page.")
+        XCTAssertEqual(NotebookMenuActions.deletionTitle(for: nil), "Delete this page…")
+        let mark = notebook.controller.paperView.markedPageLayer
+        XCTAssertTrue(mark.isHidden)
         var closes = 0
         let menu = NotebookMenu(
             session: session, chrome: chrome, gate: session.gateModel, commands: session.commandModel,
@@ -457,6 +498,9 @@ final class NotebookPageDeletionTests: XCTestCase {
         menu.deletePage()
         XCTAssertEqual(closes, 1)
         XCTAssertEqual(prompt.target, target)
+        XCTAssertFalse(mark.isHidden, "The page asked about is marked on the paper.")
+        XCTAssertEqual(mark.frame.minY, 6 * Self.pageHeight, accuracy: 0.5)
+        XCTAssertEqual(mark.frame.height, Self.pageHeight, accuracy: 0.5)
         XCTAssertFalse(prompt.isPresented, "Nothing opens while the menu is still leaving.")
         XCTAssertEqual(session.pageCount, 12, "Nothing is deleted before the alert confirms it.")
         try await NotebookTestFixtures.waitUntil { chrome.state.pins.contains(.presentation) }
@@ -466,7 +510,9 @@ final class NotebookPageDeletionTests: XCTestCase {
             notebook.hosting.presentedViewController as? UIAlertController
         }
         XCTAssertEqual(alert.title, "Delete page 7 of 12?")
-        XCTAssertEqual(alert.message, "Its writing will be removed. You can undo this right away.")
+        XCTAssertEqual(alert.message, NotebookPageDeletionPrompt.message)
+        XCTAssertTrue(alert.message?.contains("reaches onto another page") ?? false,
+            "The alert says a stroke centred on the page goes whole.")
         XCTAssertEqual(alert.actions.map(\.title), ["Delete Page", "Cancel"])
         XCTAssertEqual(alert.actions.map(\.style), [.destructive, .cancel])
         XCTAssertEqual(alert.actions.map(\.isEnabled), [true, true])
@@ -474,12 +520,35 @@ final class NotebookPageDeletionTests: XCTestCase {
 
         prompt.confirm(target)
         XCTAssertEqual(session.pageCount, 11)
+        XCTAssertTrue(mark.isHidden, "The marked page has gone.")
         prompt.setPresented(false)
         try await NotebookTestFixtures.waitUntil { notebook.hosting.presentedViewController == nil }
         try await NotebookTestFixtures.waitUntil { !chrome.state.pins.contains(.presentation) }
         XCTAssertNil(prompt.target)
+        XCTAssertTrue(mark.isHidden)
         prompt.menuDidDisappear()
         XCTAssertFalse(prompt.isPresented, "A menu closed for anything else opens no alert.")
+    }
+
+    /// A cancelled alert clears the mark on the page it asked about, and deletes nothing.
+    func testACancelledAlertClearsTheMark() async throws {
+        let notebook = try await mount()
+        defer { notebook.close() }
+        let controller = notebook.controller
+        let session = notebook.session
+        let prompt = session.pageDeletionPrompt
+        notebook.showTop(ofPage: 2)
+        let target = try XCTUnwrap(session.pageDeletionTarget())
+        prompt.request(target)
+        XCTAssertFalse(controller.paperView.markedPageLayer.isHidden)
+        prompt.menuDidDisappear()
+        _ = try await NotebookTestFixtures.waitForValue {
+            notebook.hosting.presentedViewController as? UIAlertController
+        }
+        prompt.setPresented(false)
+        XCTAssertTrue(controller.paperView.markedPageLayer.isHidden)
+        try await NotebookTestFixtures.waitUntil { notebook.hosting.presentedViewController == nil }
+        XCTAssertEqual(session.pageCount, 12)
     }
 
     /// A page that can no longer be deleted by the time the alert opens, here because the page
@@ -512,8 +581,59 @@ final class NotebookPageDeletionTests: XCTestCase {
         XCTAssertEqual(notebook.controller.canvasView.drawing, drawing, "Nothing more is deleted.")
         XCTAssertEqual(NotebookPageDeletionPrompt.refusalAnnouncement(for: target), "Page 7 wasn't deleted")
         prompt.setPresented(false)
+        // Once the alert has closed, a notice says the page stayed and why; no second alert opens
+        // while the first is leaving, and the header and tools are released.
+        XCTAssertEqual(prompt.refusal, target)
         try await NotebookTestFixtures.waitUntil { notebook.hosting.presentedViewController == nil }
         try await NotebookTestFixtures.waitUntil { !session.writingChrome.state.pins.contains(.presentation) }
+        await NotebookTestFixtures.drainMainQueue()
+        XCTAssertNil(notebook.hosting.presentedViewController)
+        XCTAssertEqual(prompt.refusal, target, "The notice stays until dismissed or a new request.")
+        // The notice draws over the bottom of the notebook and leaves with its dismissal.
+        let view = try XCTUnwrap(notebook.hosting.view)
+        let shown = try Self.render(view)
+        prompt.dismissRefusal()
+        let cleared = try Self.render(view)
+        let bottom = view.bounds.height - view.safeAreaInsets.bottom - NotebookTheme.sectionSpacing
+        let band = stride(from: bottom - 40, to: bottom, by: 4).flatMap { y in
+            stride(from: view.bounds.midX - 120, to: view.bounds.midX + 120, by: 8).map { CGPoint(x: $0, y: y) }
+        }
+        let changed = band.filter { shown.rgba(at: $0) != cleared.rgba(at: $0) }
+        XCTAssertGreaterThan(changed.count, band.count / 2, "The notice covers the foot of the notebook until dismissed.")
+    }
+
+    /// The view as drawn on screen, at one pixel per point.
+    private static func render(_ view: UIView) throws -> RenderedPixels {
+        view.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        return try RenderedPixels(try XCTUnwrap(image.cgImage), scale: 1)
+    }
+
+    func testARefusalNoticeStaysUntilDismissed() throws {
+        let prompt = NotebookPageDeletionPrompt { _ in false }
+        let target = NotebookPageDeletionTarget(page: 1, pageCount: 3)
+        prompt.request(target)
+        prompt.menuDidDisappear()
+        prompt.confirm(target)
+        XCTAssertNil(prompt.refusal, "Nothing shows over the open alert.")
+        prompt.setPresented(false)
+        XCTAssertEqual(prompt.refusal, target)
+        XCTAssertNil(prompt.target)
+        prompt.dismissRefusal()
+        XCTAssertNil(prompt.refusal)
+
+        // A new request clears a notice still showing.
+        prompt.request(target)
+        prompt.menuDidDisappear()
+        prompt.confirm(target)
+        prompt.setPresented(false)
+        XCTAssertEqual(prompt.refusal, target)
+        prompt.request(NotebookPageDeletionTarget(page: 0, pageCount: 3))
+        XCTAssertNil(prompt.refusal)
     }
 
     /// A request whose alert never opened is dropped when the menu opens again, or when the canvas
@@ -537,6 +657,10 @@ final class NotebookPageDeletionTests: XCTestCase {
 
         prompt.request(target)
         XCTAssertEqual(prompt.target, target)
+        // The pin settles before the canvas goes, so the pin and its release never fall in one
+        // frame, which SwiftUI reports as an update repeated within the frame.
+        try await NotebookTestFixtures.waitUntil { chrome.state.pins.contains(.presentation) }
+        await NotebookTestFixtures.drainMainQueue()
         notebook.controller.tearDown()
         try await NotebookTestFixtures.waitUntil { prompt.target == nil }
         prompt.menuDidDisappear()
@@ -544,6 +668,31 @@ final class NotebookPageDeletionTests: XCTestCase {
         try await NotebookTestFixtures.waitUntil { !chrome.state.pins.contains(.presentation) }
         XCTAssertNil(notebook.hosting.presentedViewController)
         XCTAssertEqual(session.pageCount, 12)
+    }
+
+    /// A request whose menu never reports that it has gone lapses, releasing the header and tools,
+    /// and a lapse meant for an earlier request never drops a later one.
+    func testARequestLapsesWhenItsMenuNeverReportsItsEnd() async throws {
+        let notebook = try await mount()
+        defer { notebook.close() }
+        let session = notebook.session
+        let chrome = session.writingChrome
+        let prompt = session.pageDeletionPrompt
+        notebook.showTop(ofPage: 6)
+        let target = try XCTUnwrap(session.pageDeletionTarget())
+        prompt.request(target)
+        let first = prompt.requestID
+        try await NotebookTestFixtures.waitUntil { chrome.state.pins.contains(.presentation) }
+        prompt.lapseRequest(first)
+        XCTAssertNil(prompt.target)
+        try await NotebookTestFixtures.waitUntil { !chrome.state.pins.contains(.presentation) }
+        prompt.menuDidDisappear()
+        XCTAssertFalse(prompt.isPresented, "No alert opens for a lapsed request.")
+
+        prompt.request(target)
+        prompt.lapseRequest(first)
+        XCTAssertEqual(prompt.target, target, "A later request stands.")
+        prompt.withdrawRequest()
     }
 
     /// The row draws its glyph in the alert tone while a page can be deleted, and in the disabled
@@ -748,6 +897,18 @@ final class NotebookPageDeletionTests: XCTestCase {
 
     /// The same strokes, in the same order and places: a drawing an action rebuilds stroke by
     /// stroke is a new drawing value with the same ink.
+    /// The same ink, stroke for stroke: identities, order, transforms and every stroke's content.
+    /// An undo or redo builds the drawing again rather than handing back an earlier value, so the
+    /// drawings are compared by their strokes, not by `PKDrawing`'s own identity.
+    private static func assertSamePaper(
+        _ drawing: PKDrawing, _ expected: PKDrawing, _ message: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        assertSameInk(drawing, expected, file: file, line: line)
+        XCTAssertEqual(try InkDrawingSignature(drawing, comparisonMode: .exact),
+            try InkDrawingSignature(expected, comparisonMode: .exact), message, file: file, line: line)
+    }
+
     private static func assertSameInk(
         _ drawing: PKDrawing, _ expected: PKDrawing, file: StaticString = #filePath, line: UInt = #line
     ) {

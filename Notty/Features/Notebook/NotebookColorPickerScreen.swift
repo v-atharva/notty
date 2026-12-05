@@ -150,6 +150,14 @@ struct NotebookColorPickerLayout: Equatable {
         showingScratchpad ? picker : centredPicker
     }
 
+    /// The top of the cards, the toast's room above the scratchpad included where it rests there.
+    func top(toastRoom: CGFloat) -> CGFloat {
+        switch arrangement {
+        case .sideBySide: min(picker.minY, scratchpad.minY - toastRoom)
+        case .stacked: picker.minY
+        }
+    }
+
     /// Where the scratchpad starts as it slides into place: a little beyond it, away from the picker.
     var scratchpadEntryOffset: CGVector {
         switch arrangement {
@@ -178,6 +186,9 @@ final class NotebookColorPickerScreenController: UIViewController, UIGestureReco
     let shadeBar = NotebookShadeBar()
     let toast = UIHostingController(rootView: NotebookColorSelectedToast())
     let exitHint = NotebookColorScreenExitHint()
+    /// Holds the cards. When even the smallest picker is too tall for the room, the cards rest as
+    /// they would anyway, fields in sight, and a drag brings their top out from under the status bar.
+    let cards = NotebookColorCards()
     /// A tap, not a drag, by finger or Pencil, anywhere off the panel, the scratchpad and the shades.
     let exitTap = UITapGestureRecognizer()
     var close: @MainActor () -> Void
@@ -237,9 +248,16 @@ final class NotebookColorPickerScreenController: UIViewController, UIGestureReco
         // The fields and keys keep their sizes, so their text grows only so far.
         view.maximumContentSizeCategory = .extraExtraLarge
 
+        cards.contentInsetAdjustmentBehavior = .never
+        cards.delaysContentTouches = false
+        cards.isScrollEnabled = false
+        cards.alwaysBounceVertical = false
+        cards.backgroundColor = .clear
+        view.addSubview(cards)
+
         // The scratchpad lies under the panel, so the panel passes over it as it glides.
         addChild(scratchpad)
-        view.addSubview(scratchpad.view)
+        cards.addSubview(scratchpad.view)
         scratchpad.didMove(toParent: self)
         setScratchpadReachable(false)
         scratchpad.view.alpha = 0
@@ -248,17 +266,17 @@ final class NotebookColorPickerScreenController: UIViewController, UIGestureReco
 
         panel.onChange = { [weak self] color, change in self?.show(color, change: change) }
         panel.onEyedropper = { [weak self] in self?.startEyedropper() }
-        view.addSubview(panel)
+        cards.addSubview(panel)
 
         addChild(toast)
         toast.safeAreaRegions = []
         toast.view.backgroundColor = .clear
         toast.view.isHidden = true
-        view.addSubview(toast.view)
+        cards.addSubview(toast.view)
         toast.didMove(toParent: self)
 
         exitHint.onActivate = { [weak self] in self?.leave() }
-        view.addSubview(exitHint)
+        cards.addSubview(exitHint)
         refreshExitHint()
 
         shadeBar.onSelect = { [weak self] index in self?.chooseShade(at: index) }
@@ -335,6 +353,7 @@ final class NotebookColorPickerScreenController: UIViewController, UIGestureReco
             hintHeight: hintHeight
         )
         self.layout = layout
+        placeCards(in: bounds, overflow: max(content.minY - layout.top(toastRoom: toastSize.height + NotebookTheme.colorToastGap), 0))
         place(panel, in: layout.pickerFrame(showingScratchpad: showsScratchpad))
         place(scratchpad.view, in: layout.scratchpad)
         exitHint.frame = layout.hint
@@ -415,7 +434,9 @@ final class NotebookColorPickerScreenController: UIViewController, UIGestureReco
     func exitsOnTap(at point: CGPoint) -> Bool {
         let parts: [UIView] = showsScratchpad ? [panel, scratchpad.view, shadeBar] : [panel, shadeBar]
         return !parts.contains { part in
-            part.frame.contains(point) || part.layer.presentation()?.frame.contains(point) == true
+            guard let superview = part.superview else { return false }
+            let local = superview.convert(point, from: view)
+            return part.frame.contains(local) || part.layer.presentation()?.frame.contains(local) == true
         }
     }
 
@@ -573,7 +594,7 @@ final class NotebookColorPickerScreenController: UIViewController, UIGestureReco
                 host.alpha = 1
             }
         } else {
-            let start = borderStart
+            let start = cards.convert(borderStart, from: view)
             let scale = NotebookTheme.colorToastStartScale
             host.transform = CGAffineTransform(translationX: start.x - host.center.x, y: start.y - host.center.y)
                 .scaledBy(x: scale, y: scale)
@@ -761,9 +782,41 @@ final class NotebookColorPickerScreenController: UIViewController, UIGestureReco
     }
 
     /// Sets size and position apart from the transform, which a glide may still be animating.
+    /// Lays the cards' scroll view over the screen. Cards `overflow` points taller than the room
+    /// reach that far above it; the inset lets a drag bring that part into view, and the cards
+    /// return to rest, fields in sight, whenever the overflow changes.
+    private func placeCards(in bounds: CGRect, overflow: CGFloat) {
+        cards.frame = bounds
+        cards.contentSize = bounds.size
+        guard cards.contentInset.top != overflow else { return }
+        cards.contentInset.top = overflow
+        cards.isScrollEnabled = overflow > 0
+        cards.contentOffset = .zero
+    }
+
     private func place(_ child: UIView, in frame: CGRect) {
         child.bounds.size = frame.size
         child.center = CGPoint(x: frame.midX, y: frame.midY)
+    }
+}
+
+/// The colour screen's cards, which scroll only when they overflow, and then only from where
+/// nothing else drags: the square, the slider, the keys and the scratchpad keep their touches.
+@MainActor
+final class NotebookColorCards: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        !keepsDrag(view)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === panGestureRecognizer else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+        let start = gestureRecognizer.location(in: self)
+        if let hit = hitTest(start, with: nil), keepsDrag(hit) { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    private func keepsDrag(_ view: UIView) -> Bool {
+        sequence(first: view, next: \.superview).prefix { $0 !== self }.contains { $0 is UIControl || $0 is PKCanvasView }
     }
 }
 

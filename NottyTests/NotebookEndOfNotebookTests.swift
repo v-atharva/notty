@@ -430,8 +430,12 @@ final class NotebookEndOfNotebookTests: XCTestCase {
         for edge in [card.frame.minX * scale, card.frame.minY * scale] {
             XCTAssertEqual(edge, edge.rounded(), accuracy: 0.001, "whole pixels")
         }
-        let hit = NotebookTestFixtures.hit(CGPoint(x: card.frame.midX, y: card.frame.midY), in: controller.view)
-        XCTAssertTrue(hit.isDescendant(of: card), "The card takes its own touches: \(hit)")
+        try await NotebookTestFixtures.waitUntil { !card.addKeyFrame.isNull }
+        let key = card.convert(CGPoint(x: card.addKeyFrame.midX, y: card.addKeyFrame.midY), to: controller.view)
+        let hit = NotebookTestFixtures.hit(key, in: controller.view)
+        XCTAssertTrue(hit.isDescendant(of: card), "The Add page key takes its own touches: \(hit)")
+        let surface = NotebookTestFixtures.hit(CGPoint(x: card.frame.minX + 8, y: card.frame.minY + 8), in: controller.view)
+        XCTAssertTrue(surface.isDescendant(of: canvas), "A finger elsewhere on the card reaches the page: \(surface)")
 
         // A drag from the lifted end is no new pull.
         controller.scrollViewWillBeginDragging(canvas)
@@ -525,6 +529,76 @@ final class NotebookEndOfNotebookTests: XCTestCase {
             XCTAssertEqual(canvas.contentInset.bottom, 20, accuracy: 0.5, "\(size.width): the card's room is given up.")
             XCTAssertEqual(canvas.contentOffset.y, top, accuracy: 0.5, "\(size.width): the page never moves.")
         }
+    }
+
+    /// Where the whole notebook fits on screen no scroll can take the card away, so a tap on the
+    /// paper outside it dismisses it and gives up its room without moving the page.
+    func testATapDismissesTheCardWhereTheWholeNotebookFitsOnScreen() async throws {
+        let rig = try await present(pageCount: 1, size: Self.size)
+        defer { rig.close() }
+        let controller = rig.controller
+        let canvas = rig.canvas
+        zoomFullyOut(rig)
+        let top = -canvas.contentInset.top
+        let action = try XCTUnwrap(
+            canvas.accessibilityCustomActions?.first { $0.name == NotebookViewController.endCardActionName }
+        )
+        XCTAssertTrue(try XCTUnwrap(action.actionHandler)(action))
+        XCTAssertTrue(controller.isEndCardRevealed)
+        controller.dismissEndCardOnTap()
+        XCTAssertFalse(controller.isEndCardRevealed)
+        XCTAssertTrue(controller.endOfNotebookCard.isHidden)
+        XCTAssertEqual(canvas.contentInset.bottom, 20, accuracy: 0.5, "The card's room is given up.")
+        XCTAssertEqual(canvas.contentOffset.y, top, accuracy: 0.5, "The page never moves.")
+    }
+
+    /// Opening the Notebook menu brings the paper to rest, so the page it offers to delete stays the
+    /// one in view: the scroll on to a page just added stops where it is.
+    func testOfferingAPageForDeletionStopsTheScrollOnToAnAddedPage() async throws {
+        let rig = try await present()
+        defer { rig.close() }
+        let controller = rig.controller
+        let canvas = rig.canvas
+        let unfold = try XCTUnwrap(controller.pageUnfold)
+        let ready = await unfold.ready()
+        XCTAssertTrue(ready)
+        try await revealByPulling(rig)
+        XCTAssertTrue(press(controller))
+        XCTAssertTrue(controller.isBringingAddedPageIntoView)
+        try await NotebookTestFixtures.waitUntil { canvas.contentOffset.y > rig.pageBottom - 2_000 }
+        let page = try XCTUnwrap(controller.pageToOfferForDeletion())
+        XCTAssertFalse(controller.isBringingAddedPageIntoView, "The paper stops where it is.")
+        let offset = canvas.contentOffset
+        await NotebookTestFixtures.drainMainQueue()
+        XCTAssertEqual(canvas.contentOffset, offset)
+        XCTAssertEqual(controller.pageToOfferForDeletion(), page)
+    }
+
+    /// With pages to scroll, a tap leaves the card to scrolling, which takes it away.
+    func testATapLeavesTheCardWhereThePageCanScroll() async throws {
+        let rig = try await present()
+        defer { rig.close() }
+        try await revealByPulling(rig)
+        rig.controller.dismissEndCardOnTap()
+        XCTAssertTrue(rig.controller.isEndCardRevealed)
+    }
+
+    /// Only the Add page key takes a finger: a drag starting anywhere else on the card reaches the
+    /// canvas beneath and scrolls the page.
+    func testOnlyTheAddPageKeyTakesAFingerOnTheCard() async throws {
+        let rig = try await present()
+        defer { rig.close() }
+        try await revealByPulling(rig)
+        let card = rig.controller.endOfNotebookCard
+        card.layoutIfNeeded()
+        try await NotebookTestFixtures.waitUntil { !card.addKeyFrame.isNull }
+        let key = card.addKeyFrame
+        XCTAssertTrue(card.bounds.contains(key))
+        XCTAssertNotNil(card.hitTest(CGPoint(x: key.midX, y: key.midY), with: nil))
+        XCTAssertNil(card.hitTest(CGPoint(x: 8, y: 8), with: nil), "The card's surface leaves the finger to the page.")
+        let root = try XCTUnwrap(rig.controller.view)
+        let below = CGPoint(x: card.frame.minX + 8, y: card.frame.minY + 8)
+        XCTAssertTrue(root.hitTest(below, with: nil)?.isDescendant(of: rig.canvas) ?? false)
     }
 
     /// The VoiceOver action keeps the card it reveals where the whole notebook fits on screen: a
@@ -1221,6 +1295,51 @@ final class NotebookEndOfNotebookTests: XCTestCase {
             scroll(canvas, to: end)
             controller.scrollViewDidEndDragging(canvas, willDecelerate: false)
         }
+    }
+
+    /// A change to what the card shows while it is hidden, here writing pausing, builds it again
+    /// at rest, so the next arrival at the end finds it ready rather than building it mid-motion.
+    func testAChangeWhileTheCardIsHiddenBuildsItAgainAtRest() async throws {
+        let rig = try await present()
+        defer { rig.close() }
+        let controller = rig.controller
+        let card = controller.endOfNotebookCard
+        try await NotebookTestFixtures.waitUntil { card.bounds.height > 0 }
+        XCTAssertEqual(card.addPage, .available)
+        XCTAssertTrue(card.isHidden)
+        controller.setInputGate(.capacity)
+        await NotebookTestFixtures.drainMainQueue()
+        XCTAssertEqual(card.addPage, .paused, "Built for the paused gate while hidden.")
+        let bodies = card.diagnostics.bodyCount
+        let end = Self.endOffset(of: rig.canvas)
+        controller.scrollViewWillBeginDragging(rig.canvas)
+        scroll(rig.canvas, to: end + 30)
+        CATransaction.flush()
+        XCTAssertFalse(card.isHidden)
+        XCTAssertEqual(card.diagnostics.bodyCount, bodies, "The overshoot builds nothing.")
+        scroll(rig.canvas, to: end)
+        controller.scrollViewDidEndDragging(rig.canvas, willDecelerate: false)
+    }
+
+    /// The status bar follows the backdrop beneath it: dark text over the paper, light over the
+    /// near-black once the page's foot rises past it, and dark again as the page returns.
+    func testTheStatusBarFollowsTheBackdropBeneathIt() async throws {
+        let rig = try await present()
+        defer { rig.close() }
+        let controller = rig.controller
+        let canvas = rig.canvas
+        var reports: [Bool] = []
+        controller.onStatusBarBackdropChange = { reports.append($0) }
+        XCTAssertFalse(controller.isStatusBarOverDarkBackdrop)
+        let foot = canvas.contentSize.height
+        scroll(canvas, to: foot - controller.view.safeAreaInsets.top / 2 + 4)
+        XCTAssertTrue(controller.isStatusBarOverDarkBackdrop)
+        scroll(canvas, to: foot - 400)
+        XCTAssertFalse(controller.isStatusBarOverDarkBackdrop)
+        XCTAssertEqual(reports, [true, false])
+        let model = NotebookStatusBarModel()
+        model.update(isOverDarkBackdrop: true)
+        XCTAssertTrue(model.isOverDarkBackdrop)
     }
 
     /// A pinch, a touch that stops a fling or a scroll to the top builds the card as it ends, on

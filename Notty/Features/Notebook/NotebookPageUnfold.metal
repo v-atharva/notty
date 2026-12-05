@@ -42,6 +42,7 @@ using namespace metal;
 /// Laid out as NotebookPageUnfold.Uniforms.
 struct PageUnfoldUniforms {
     float4 glass;           // sRGB backdrop the page is added over, shown wherever the glass misses the page
+    float4 side;            // sRGB surround beside the page, shown where the glass misses it to the left or right
     float2 size;            // the page, in points
     float2 pixelsPerPoint;  // drawable pixels per page point
     float tilt;             // degrees
@@ -70,9 +71,11 @@ static float radians(float degrees) {
     return degrees * (M_PI_F / 180.0);
 }
 
-// The page, or beyond its edges the backdrop, so a sample there adds that.
+// The page, or beyond its edges what surrounds it there, so a sample there adds that: the backdrop above and below,
+// the stone beside it.
 static float3 content(float2 p, constant PageUnfoldUniforms &u, texture2d<float> page, sampler paper) {
-    if (p.x < 0.0 || p.y < 0.0 || p.x > u.size.x || p.y > u.size.y) return u.glass.rgb;
+    if (p.y < 0.0 || p.y > u.size.y) return u.glass.rgb;
+    if (p.x < 0.0 || p.x > u.size.x) return u.side.rgb;
     return page.sample(paper, p / u.size).rgb;
 }
 
@@ -95,9 +98,8 @@ static float3 duo(float2 p, float2 fragCoord, constant PageUnfoldUniforms &u, te
     hit.y /= u.distanceScale;
 
     float radius = u.blurSpread * gap;
-    if (hit.x < -radius || hit.y < -radius || hit.x > u.size.x + radius || hit.y > u.size.y + radius) {
-        return u.glass.rgb;
-    }
+    if (hit.y < -radius || hit.y > u.size.y + radius) return u.glass.rgb;
+    if (hit.x < -radius || hit.x > u.size.x + radius) return u.side.rgb;
 
     float atten = max(1.0 - u.darkening * radius, 0.0);
     if (radius < 0.5) return content(hit, u, page, paper) * atten;

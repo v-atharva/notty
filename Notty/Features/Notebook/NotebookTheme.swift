@@ -453,6 +453,9 @@ enum NotebookTheme {
     static let swatchCheckmarkSize: CGFloat = 12
     /// Inner ring that keeps pale or mid-tone swatches defined on the shell and the well.
     static let swatchRingOpacity = 0.22
+    /// Light rim outside a swatch on the rail's glass, which defines a dark swatch over the
+    /// near-black below the paper as the inner ring defines a pale one over the paper.
+    static let swatchGlassRimOpacity = 0.7
     /// Point size of the chevrons that page a scrolling strip.
     static let chevronSize: CGFloat = 13
     /// Seconds a chevron tap takes to page a strip.

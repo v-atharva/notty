@@ -33,16 +33,16 @@ final class NotebookUpcomingFeaturesTests: XCTestCase {
 
     // MARK: - Toolbar strip
 
-    /// The planned tools close the tool row as one group, only where the rail fits all of them; a
-    /// floating rail's first row also ends with its collapse key, so in portrait on the 12.9-inch
-    /// iPad the group yields to the key. The single compact row scrolls on to them, as it always has.
+    /// The planned tools close the tool row as one group, only where the docked rail fits all of
+    /// them. A floating rail's first row also ends with its collapse key, yet it keeps the group as
+    /// docked, so undocking never changes the tools. The single compact row scrolls on to them.
     func testToolRowEndsWithEveryPlaceholderOnlyWhereTheWholeGroupFits() {
         let floating = EditorToolbarPreferences(
             placement: .floating(CGPoint(x: 0.5, y: 0.5)), isCollapsed: false, customSwatches: []
         )
         // Width, size class, shown docked, shown floating.
         let expected: [(CGFloat, UserInterfaceSizeClass?, Bool, Bool)] = [
-            (1_366, .regular, true, true), (1_024, .regular, true, false), (1_032, nil, true, false),
+            (1_366, .regular, true, true), (1_024, .regular, true, true), (1_032, nil, true, true),
             (1_194, .regular, true, true), (834, .regular, false, false), (678, .regular, false, false),
             (507, .compact, true, true),
         ]
@@ -74,7 +74,7 @@ final class NotebookUpcomingFeaturesTests: XCTestCase {
     /// stands in for "every placeholder and the caption are on screen before any paging".
     func testWideToolRowShowsEveryPlaceholderWithoutScrolling() async throws {
         // A full-screen 12.9-inch iPad in landscape and in portrait, and the 11-inch in landscape;
-        // floating, the portrait rail gives the group's room to its collapse key.
+        // floating in portrait, the rail fills the width and its row scrolls the key's room.
         for width in [1_366.0, 1_024, 1_194] as [CGFloat] {
             let placements: [EditorToolbarPlacement] = width == 1_024
                 ? [.docked(.topCenter)] : [.docked(.topCenter), .floating(CGPoint(x: 0.5, y: 0.5))]
@@ -95,12 +95,9 @@ final class NotebookUpcomingFeaturesTests: XCTestCase {
     /// Where the window cannot fit the whole group, the planned tools stay out of the rail, so
     /// every working tool shows at rest and nothing pages in part.
     func testNarrowerToolRowShowsEveryWorkingToolWithoutPlaceholders() async throws {
-        // The 11-inch iPad in portrait, and a floating rail in portrait on the 12.9-inch, whose
-        // collapse key takes the group's room.
-        for width in [834.0, 1_024] as [CGFloat] {
-            let placements: [EditorToolbarPlacement] = width == 1_024
-                ? [.floating(CGPoint(x: 0.5, y: 0.5))] : [.docked(.topCenter), .floating(CGPoint(x: 0.5, y: 0.5))]
-            for placement in placements {
+        // The 11-inch iPad in portrait, docked and floating.
+        for width in [834.0] as [CGFloat] {
+            for placement in [EditorToolbarPlacement.docked(.topCenter), .floating(CGPoint(x: 0.5, y: 0.5))] {
                 let fixture = try await NotebookTestFixtures.mountToolbarHost(store: toolStore(placedAt: placement), width: width)
                 defer { fixture.close() }
                 let strip = try XCTUnwrap(fixture.strips.first, "\(placement)")

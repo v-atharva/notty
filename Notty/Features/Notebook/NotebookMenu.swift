@@ -87,8 +87,22 @@ struct NotebookMenuKey: View {
                 session.pageDeletionPrompt.menuDidDisappear()
             }
         }
+        .onChange(of: showsMenu) { _, shown in
+            guard !shown else { return }
+            // The alert opens once the menu has gone. Should the menu never report that it has,
+            // the request lapses rather than keeping the header pinned or opening an alert later.
+            let prompt = session.pageDeletionPrompt
+            let request = prompt.requestID
+            Task { @MainActor in
+                try? await Task.sleep(for: Self.menuDisappearanceLimit)
+                prompt.lapseRequest(request)
+            }
+        }
         .notebookChromePresentation(showsMenu, chrome: chrome)
     }
+
+    /// How long a closing menu has to report that it has gone before its request lapses.
+    static let menuDisappearanceLimit = Duration.seconds(2)
 
     /// The page the menu offers to delete as it opens: the one in view now. A deletion asked for
     /// from an earlier opening whose alert never opened is dropped first.
@@ -260,9 +274,9 @@ struct NotebookWritingViewRow: View {
         /// row's whole width.
         var stacksGlyph = false
         /// Where a word of some name is too wide for even the row's whole width, as "Always-on"
-        /// is at the largest text size in Slide Over, hyphenated words break at their hyphens;
-        /// otherwise every hyphenated word stays whole.
-        var breaksAtHyphens = false
+        /// is at the largest text size in Slide Over, the names shrink by just enough that it fits,
+        /// so no word ever breaks inside itself.
+        var nameScale: CGFloat = 1
         /// False where the menu is narrower than its standard width, as in Slide Over, where the
         /// descriptions wrap at every text size rather than shrink.
         var isStandardWidth = true
@@ -272,15 +286,19 @@ struct NotebookWritingViewRow: View {
 
         /// The glyph moves above the name where a word of some writing view's name would not fit
         /// beside it, as at the largest text sizes in a narrow window, so names still wrap only
-        /// between their words; where even the whole row is too narrow, a hyphenated word breaks
-        /// at its hyphen.
+        /// between their words; where even the whole row is too narrow, the names shrink to fit.
         init(rowWidth: CGFloat, typeSize: DynamicTypeSize, isBold: Bool) {
             isStandardWidth = rowWidth >= NotebookTheme.popoverWidth - 2 * NotebookTheme.popoverPadding
             guard typeSize.isAccessibilitySize else { return }
             let widest = NotebookWritingViewRow.longestNameWord(typeSize: typeSize, isBold: isBold)
             stacksGlyph = widest > Self.nameColumn(rowWidth: rowWidth, stacksGlyph: false)
-            breaksAtHyphens = widest > Self.nameColumn(rowWidth: rowWidth, stacksGlyph: stacksGlyph)
+            let column = Self.nameColumn(rowWidth: rowWidth, stacksGlyph: stacksGlyph)
+            // A point to spare and rounded down, as the text's own layout measures a word a little
+            // wider than this measure does, and a word that only just fits still wraps.
+            if widest > column { nameScale = ((column - Self.nameSlack) / widest * 100).rounded(.down) / 100 }
         }
+
+        static let nameSlack: CGFloat = 4
 
         /// The width the name and description wrap in: beside the glyph, less its inset and column,
         /// the gap after it and the least gap before the trailing inset, or below it, less an inset
@@ -382,7 +400,7 @@ struct NotebookWritingViewRow: View {
 
     /// Beside the name the glyph keeps its column; above it, it sets its own width.
     private var glyph: some View {
-        let size = Self.glyphSize(of: mode, typeSize: typeSize, stacked: layout.stacksGlyph)
+        let size = Self.glyphSize(of: mode, typeSize: typeSize, stacked: layout.stacksGlyph) * layout.nameScale
         return Image(systemName: mode.symbol)
             .font(.system(size: size, weight: .regular))
             .frame(width: layout.stacksGlyph ? nil : NotebookTheme.menuGlyphColumnWidth)
@@ -393,7 +411,7 @@ struct NotebookWritingViewRow: View {
     private var text: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(name)
-                .font(.body.weight(.medium))
+                .font(nameFont)
                 .fixedSize(horizontal: false, vertical: true)
             Text(mode.summary)
                 .font(.footnote)
@@ -405,9 +423,16 @@ struct NotebookWritingViewRow: View {
     }
 
     /// Line breaking would rather split "Always-on" at its hyphen than leave "tools" alone on a
-    /// line, so a non-breaking hyphen keeps every word whole wherever the word fits.
+    /// line, so a non-breaking hyphen keeps every word whole.
     private var name: String {
-        layout.breaksAtHyphens ? mode.title : mode.title.replacingOccurrences(of: "-", with: "\u{2011}")
+        mode.title.replacingOccurrences(of: "-", with: "\u{2011}")
+    }
+
+    /// The body face, scaled down where the layout shrinks the names to keep their words whole.
+    private var nameFont: Font {
+        guard layout.nameScale < 1 else { return .body.weight(.medium) }
+        let size = Self.nameFont(typeSize: typeSize, isBold: false).pointSize * layout.nameScale
+        return .system(size: size, weight: .medium)
     }
 }
 
@@ -528,6 +553,11 @@ struct NotebookMenuActions: View {
         target.map { "Delete page \($0.number)" } ?? "Delete this page"
     }
 
+    /// The deletion row's title, naming the page it deletes, as pages carry no number on paper.
+    static func deletionTitle(for target: NotebookPageDeletionTarget?) -> String {
+        deletionLabel(for: target) + "…"
+    }
+
     var body: some View {
         VStack(spacing: NotebookTheme.itemSpacing) {
             // The menu stays open, so several edits can be redone in turn.
@@ -538,7 +568,7 @@ struct NotebookMenuActions: View {
             NotebookMenuRow(title: "Add page at end", symbol: "rectangle.portrait.badge.plus", action: addPage)
                 .disabled(!NotebookMenu.canAddPage(gate.state))
             NotebookMenuRow(
-                title: "Delete this page…", symbol: "trash", isDestructive: true,
+                title: Self.deletionTitle(for: pageToDelete), symbol: "trash", isDestructive: true,
                 spokenTitle: Self.deletionLabel(for: pageToDelete), action: deletePage
             )
             .disabled(!NotebookMenu.canDeletePage(pageToDelete, gate: gate.state, commands: commands.state))

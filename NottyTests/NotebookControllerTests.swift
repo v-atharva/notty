@@ -643,6 +643,37 @@ final class NotebookControllerTests: XCTestCase {
         XCTAssertEqual((canvas.tool as? PKInkingTool)?.inkType, .pen)
     }
 
+    /// A palette asked for with Apple Pencil during a stroke opens once the stroke ends, so the
+    /// tools and their second row never move beside the pen; a tool switch shows at once.
+    func testPencilPaletteDuringAStrokeOpensWhenTheStrokeEnds() async throws {
+        let store = NotebookTestFixtures.toolStore()
+        let controller = NotebookViewController(pageCount: 3, initialDrawing: PKDrawing(), toolStore: store)
+        let window = try await present(controller)
+        defer {
+            controller.tearDown()
+            window.isHidden = true
+        }
+        let canvas = controller.canvasView
+        canvas.delegate = nil
+        let reveals = store.revealRequest
+        controller.canvasViewDidBeginUsingTool(canvas)
+        controller.handlePencilPreference(.showColorPalette)
+        XCTAssertEqual(store.revealRequest, reveals, "Nothing opens beside the pen.")
+        controller.handlePencilPreference(.switchEraser)
+        XCTAssertEqual(store.tool.kind, .eraser(.vector), "The switch shows at once.")
+        controller.canvasViewDidEndUsingTool(canvas)
+        XCTAssertEqual(store.revealRequest, reveals &+ 1)
+        XCTAssertTrue(canvas.tool is PKEraserTool)
+
+        controller.handlePencilPreference(.showColorPalette)
+        XCTAssertEqual(store.revealRequest, reveals &+ 2, "Between strokes the palette opens at once.")
+        controller.canvasViewDidBeginUsingTool(canvas)
+        controller.handlePencilPreference(.showColorPalette)
+        controller.setInputGate(.readOnly)
+        controller.canvasViewDidEndUsingTool(canvas)
+        XCTAssertEqual(store.revealRequest, reveals &+ 2, "Nothing opens once writing has paused.")
+    }
+
     func testPencilGestureDuringCapacityChangesToolButKeepsDrawingPaused() async throws {
         let store = NotebookTestFixtures.toolStore()
         let controller = NotebookViewController(pageCount: 3, initialDrawing: PKDrawing(), toolStore: store)

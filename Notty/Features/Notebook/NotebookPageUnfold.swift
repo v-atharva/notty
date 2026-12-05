@@ -37,6 +37,7 @@ final class NotebookPageUnfold {
     /// The fragment shader's uniforms, laid out as `PageUnfoldUniforms` in NotebookPageUnfold.metal.
     struct Uniforms {
         var glass: SIMD4<Float>
+        var side: SIMD4<Float>
         var size: SIMD2<Float>
         var pixelsPerPoint: SIMD2<Float>
         var tilt: Float
@@ -281,7 +282,7 @@ final class NotebookPageUnfold {
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
         let size = SIMD2(Float(pageSize.width), Float(pageSize.height))
         var uniforms = Uniforms(
-            glass: Self.glass, size: size,
+            glass: Self.glass, side: Self.side, size: size,
             pixelsPerPoint: SIMD2(Float(target.width), Float(target.height)) / size,
             tilt: Float(tilt), eyeDistance: Float(timeline.eyeDistance),
             blurSpread: Float(PageUnfoldTimeline.blurSpread), darkening: Float(timeline.darkeningPerPoint),
@@ -335,10 +336,16 @@ final class NotebookPageUnfold {
         return try? await device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    /// The near-black the page is added over, shown wherever the glass misses the page.
-    private static var glass: SIMD4<Float> {
+    /// The near-black the page is added over, shown wherever the glass misses the page above or below it.
+    private static var glass: SIMD4<Float> { components(of: NotebookTheme.backdropBelowPaper) }
+
+    /// The stone beside the paper, shown where the glass misses the page to its left or right, so
+    /// the frost lightens toward the page's own surround there rather than darkening its sides.
+    private static var side: SIMD4<Float> { components(of: NotebookTheme.backdropStone) }
+
+    private static func components(of tone: NotebookTheme.Tone) -> SIMD4<Float> {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        NotebookTheme.backdropBelowPaper.uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        tone.uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         return SIMD4(Float(red), Float(green), Float(blue), 1)
     }
 

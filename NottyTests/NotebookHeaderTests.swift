@@ -1402,8 +1402,8 @@ final class NotebookHeaderTests: XCTestCase {
     /// gives way; a window too narrow for the standard width, as Slide Over is, gets the widest
     /// popover UIKit shows. Where a word of a name would not fit beside the glyph, the glyph moves
     /// above the name; where it would not fit even then, as "Always-on" in Slide Over at the
-    /// largest size, it breaks at its hyphen. Either way every name and description wraps between
-    /// its words rather than inside one, Bold Text included.
+    /// largest size, the names shrink just enough for it to fit. Either way every name and
+    /// description wraps between its words rather than inside one, Bold Text included.
     func testWritingViewNamesStayWholeAtEveryTextSize() {
         XCTAssertEqual(NotebookMenu.width(for: .large, hostWidth: 834), NotebookTheme.popoverWidth)
         XCTAssertEqual(NotebookMenu.width(for: .xxxLarge, hostWidth: 1_024), NotebookTheme.popoverWidth)
@@ -1420,27 +1420,21 @@ final class NotebookHeaderTests: XCTestCase {
         XCTAssertFalse(NotebookWritingViewRow.Layout(rowWidth: slideOver, typeSize: .large, isBold: false).isStandardWidth)
         for size in DynamicTypeSize.allCases where !size.isAccessibilitySize {
             let layout = NotebookWritingViewRow.Layout(rowWidth: slideOver, typeSize: size, isBold: true)
-            XCTAssertFalse(layout.stacksGlyph || layout.breaksAtHyphens, "\(size)")
+            XCTAssertFalse(layout.stacksGlyph, "\(size)")
+            XCTAssertEqual(layout.nameScale, 1, "\(size)")
         }
         let accessibility3 = NotebookWritingViewRow.Layout(rowWidth: slideOver, typeSize: .accessibility3, isBold: false)
         XCTAssertFalse(accessibility3.stacksGlyph)
         let accessibility4 = NotebookWritingViewRow.Layout(rowWidth: slideOver, typeSize: .accessibility4, isBold: true)
         XCTAssertTrue(accessibility4.stacksGlyph)
-        XCTAssertFalse(accessibility4.breaksAtHyphens)
+        XCTAssertEqual(accessibility4.nameScale, 1)
         let accessibility5 = NotebookWritingViewRow.Layout(rowWidth: slideOver, typeSize: .accessibility5, isBold: false)
         XCTAssertTrue(accessibility5.stacksGlyph)
-        XCTAssertTrue(accessibility5.breaksAtHyphens)
+        XCTAssertLessThan(accessibility5.nameScale, 1, "Too wide for the whole row, the names shrink...")
+        XCTAssertGreaterThan(accessibility5.nameScale, 0.9, "... by only as much as the longest word needs.")
 
         func width(_ word: Substring, in font: UIFont) -> CGFloat {
             (String(word) as NSString).size(withAttributes: [.font: font]).width
-        }
-        /// A word's pieces as line breaking may set them: the word, or, where it may break at its
-        /// hyphens, each part with the hyphen that ends it.
-        func pieces(_ word: Substring, breaksAtHyphens: Bool) -> [Substring] {
-            guard breaksAtHyphens else { return [word] }
-            var parts = word.split(separator: "-", omittingEmptySubsequences: false).map { $0 + "-" }
-            parts[parts.count - 1].removeLast()
-            return parts.map { Substring($0) }
         }
         for size in DynamicTypeSize.allCases {
             let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
@@ -1461,9 +1455,9 @@ final class NotebookHeaderTests: XCTestCase {
                     for mode in EditorChromeMode.allCases {
                         for word in mode.title.split(separator: " ") {
                             widest = max(widest, width(word, in: name))
-                            for piece in pieces(word, breaksAtHyphens: layout.breaksAtHyphens) {
-                                XCTAssertLessThanOrEqual(width(piece, in: name), column, "\(piece) of \(mode.title) \(setting)")
-                            }
+                            XCTAssertLessThanOrEqual(
+                                width(word, in: name) * layout.nameScale, column, "\(word) of \(mode.title) \(setting)"
+                            )
                         }
                         for word in mode.summary.split(separator: " ") {
                             XCTAssertLessThanOrEqual(width(word, in: footnote), column, "\(word) of \(mode.summary) \(setting)")
@@ -1472,7 +1466,7 @@ final class NotebookHeaderTests: XCTestCase {
                     guard size.isAccessibilitySize else { continue }
                     let beside = NotebookWritingViewRow.Layout.nameColumn(rowWidth: row, stacksGlyph: false)
                     XCTAssertEqual(layout.stacksGlyph, widest > beside, "The glyph moves above the name only where it must \(setting)")
-                    XCTAssertEqual(layout.breaksAtHyphens, widest > column, "A name breaks at its hyphen only where it must \(setting)")
+                    XCTAssertEqual(layout.nameScale < 1, widest > column, "The names shrink only where they must \(setting)")
                 }
             }
         }
@@ -1480,7 +1474,7 @@ final class NotebookHeaderTests: XCTestCase {
 
     /// In Slide Over at the two largest text sizes, plain or in bold, the stacked row draws its
     /// glyph first, scaled as the name is and starting where the name does. "Always-on" is set
-    /// whole on the name's first line where it fits, and otherwise breaks only at its hyphen.
+    /// whole on the name's first line, the names shrinking just enough at the largest size.
     func testAStackedWritingViewRowSetsEachWordOfItsNameWhole() throws {
         let row = NotebookMenu.width(for: .accessibility5, hostWidth: 320) - 2 * NotebookTheme.popoverPadding
         let unstacked = try RenderedPixels(rendering:
@@ -1495,17 +1489,18 @@ final class NotebookHeaderTests: XCTestCase {
                 let setting = "\(size)\(weight == .bold ? " in bold" : "")"
                 let layout = NotebookWritingViewRow.Layout(rowWidth: row, typeSize: size, isBold: weight == .bold)
                 XCTAssertTrue(layout.stacksGlyph, setting)
-                XCTAssertEqual(layout.breaksAtHyphens, size == .accessibility5, setting)
+                XCTAssertEqual(layout.nameScale < 1, size == .accessibility5, setting)
                 let pixels = try RenderedPixels(rendering:
                     NotebookWritingViewRow(mode: .overlay, isSelected: false, layout: layout) {}
                         .frame(width: row)
                         .dynamicTypeSize(size)
                         .environment(\.legibilityWeight, weight)
                 )
-                let firstWord = layout.breaksAtHyphens ? "Always-" : "Always\u{2011}on"
+                let firstWord = "Always\u{2011}on"
+                let bodySize = NotebookWritingViewRow.nameFont(typeSize: size, isBold: false).pointSize
                 let word = try RenderedPixels(rendering:
                     Text(firstWord)
-                        .font(.body.weight(.medium))
+                        .font(layout.nameScale < 1 ? .system(size: bodySize * layout.nameScale, weight: .medium) : .body.weight(.medium))
                         .fixedSize()
                         .dynamicTypeSize(size)
                         .environment(\.legibilityWeight, weight)

@@ -56,17 +56,20 @@ struct NotebookPageSnapshot {
 }
 
 /// The eyedropper: the page as it showed when the screen opened, with a loupe that follows a
-/// finger or the Pencil. Lifting samples the colour under the loupe's centre.
+/// finger or the Pencil. Lifting samples the colour under the loupe's centre; lifting over the
+/// Cancel key, or tapping it, leaves without picking.
 @MainActor
 final class NotebookEyedropperView: UIView {
     static let hint = "Drag over your page, then lift to pick a color"
     static let accessibilityLabel = "Your page"
     static let accessibilityHint = "Drag to a color and lift to pick it."
+    static let cancelTitle = "Cancel"
 
     let snapshot: NotebookPageSnapshot
     let page = UIImageView()
     let loupe = NotebookEyedropperLoupe()
     let hintLabel = NotebookEyedropperHint()
+    let cancelKey = NotebookEyedropperCancelKey()
     /// Told of the colour picked when a touch lifts over the page.
     var onSample: (@MainActor (EditorInkColor) -> Void)?
     /// Told when the user leaves without picking.
@@ -84,11 +87,19 @@ final class NotebookEyedropperView: UIView {
         loupe.isHidden = true
         addSubview(loupe)
         addSubview(hintLabel)
+        cancelKey.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
+        addSubview(cancelKey)
         isMultipleTouchEnabled = false
         isAccessibilityElement = true
         accessibilityLabel = Self.accessibilityLabel
         accessibilityHint = Self.accessibilityHint
         accessibilityTraits = .allowsDirectInteraction
+        accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: Self.cancelTitle) { [weak self] _ in
+                self?.onCancel?()
+                return true
+            },
+        ]
     }
 
     @available(*, unavailable)
@@ -103,6 +114,13 @@ final class NotebookEyedropperView: UIView {
         hintLabel.frame = CGRect(
             x: (bounds.width - size.width) / 2, y: safeAreaInsets.top + NotebookTheme.eyedropperHintInset,
             width: size.width, height: size.height
+        )
+        // At the foot, clear of the hint and of the loupe, which floats above the touch.
+        let key = cancelKey.sizeThatFits(bounds.size)
+        cancelKey.frame = CGRect(
+            x: (bounds.width - key.width) / 2,
+            y: bounds.height - safeAreaInsets.bottom - NotebookTheme.eyedropperHintInset - key.height,
+            width: key.width, height: key.height
         )
     }
 
@@ -129,8 +147,15 @@ final class NotebookEyedropperView: UIView {
         hintLabel.isHidden = true
     }
 
-    /// Picks the colour at `point`, in this view's coordinates; a lift off the page picks nothing.
+    /// Picks the colour at `point`, in this view's coordinates; a lift off the page picks nothing,
+    /// and a lift over the Cancel key leaves.
     func lift(at point: CGPoint) {
+        if cancelKey.frame.contains(point) {
+            hoveredColor = nil
+            loupe.isHidden = true
+            onCancel?()
+            return
+        }
         hover(at: point)
         loupe.isHidden = true
         hintLabel.isHidden = false
@@ -259,5 +284,36 @@ final class NotebookEyedropperHint: UILabel {
         let padding = Self.padding
         let inner = super.sizeThatFits(CGSize(width: size.width - padding.left - padding.right, height: size.height))
         return CGSize(width: inner.width + padding.left + padding.right, height: inner.height + padding.top + padding.bottom)
+    }
+}
+
+/// The eyedropper's way out, on the hint's dark pill.
+@MainActor
+final class NotebookEyedropperCancelKey: UIButton {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        var configuration = UIButton.Configuration.plain()
+        configuration.title = NotebookEyedropperView.cancelTitle
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = UIFont.preferredFont(forTextStyle: .subheadline)
+            return attributes
+        }
+        let padding = NotebookTheme.eyedropperHintPadding
+        configuration.contentInsets = NSDirectionalEdgeInsets(
+            top: padding.top, leading: padding.left, bottom: padding.bottom, trailing: padding.right
+        )
+        configuration.baseForegroundColor = NotebookTheme.colorPanelText.uiColor
+        configuration.background.backgroundColor = NotebookTheme.colorPanelFill.uiColor
+        configuration.background.cornerRadius = NotebookTheme.colorKeyCornerRadius
+        configuration.cornerStyle = .fixed
+        self.configuration = configuration
+        // The page view is the one accessibility element and offers Cancel as an action.
+        isAccessibilityElement = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("Use init(frame:).")
     }
 }

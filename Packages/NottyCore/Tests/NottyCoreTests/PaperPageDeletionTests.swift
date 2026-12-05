@@ -209,6 +209,161 @@ final class PaperPageDeletionTests: XCTestCase {
         }
     }
 
+    // MARK: - Undo and redo
+
+    /// Undo right after a deletion gives back the exact drawing: every stroke in its former
+    /// place in the order, with its former transform; redo then gives the deleted drawing again.
+    func testUndoAndRedoWithNothingBetweenRoundTripExactly() throws {
+        var lassoed = stroke(page: 2.4)
+        lassoed.transform = CGAffineTransform(translationX: 13.7, y: 0.1 * height + 0.3)
+        let original = PKDrawing(strokes: [
+            stroke(page: 0.3), stroke(page: 1.5), lassoed, stroke(page: 1.02, height: 120), stroke(page: 3.7),
+        ])
+        let deletion = try XCTUnwrap(PaperPageDeletion(page: 1, pageCount: 4, geometry: geometry))
+        let removal = deletion.removal(from: original)
+        XCTAssertEqual(removal.pageCount, 3)
+        XCTAssertEqual(removal.removedStrokeIDs, [original.strokes[1].id, original.strokes[3].id])
+        let undone = try XCTUnwrap(removal.reinsertion(into: removal.drawing, pageCount: 3, maximumPageCount: 12))
+        XCTAssertEqual(undone.pageCount, 4)
+        XCTAssertEqual(undone.drawing.strokes.map(\.id), original.strokes.map(\.id))
+        XCTAssertEqual(undone.drawing.strokes.map(\.transform), original.strokes.map(\.transform))
+        XCTAssertEqual(try InkDrawingSignature(undone.drawing), try InkDrawingSignature(original))
+        let redone = try XCTUnwrap(undone.removal(from: undone.drawing, pageCount: 4))
+        XCTAssertEqual(redone.pageCount, 3)
+        XCTAssertEqual(redone.drawing.strokes.map(\.id), removal.drawing.strokes.map(\.id))
+        XCTAssertEqual(redone.drawing.strokes.map(\.transform), removal.drawing.strokes.map(\.transform))
+        let undoneAgain = try XCTUnwrap(redone.reinsertion(into: redone.drawing, pageCount: 3, maximumPageCount: 12))
+        XCTAssertEqual(undoneAgain.drawing.strokes.map(\.transform), original.strokes.map(\.transform))
+    }
+
+    /// Ink made after the deletion, whether or not the canvas's undo stack knew of it, survives
+    /// the undo: ink on the pages before the removed one stays, and ink on the pages after it
+    /// moves down with its page.
+    func testUndoKeepsInkMadeSinceTheDeletion() throws {
+        let original = PKDrawing(strokes: [stroke(page: 0.5), stroke(page: 1.5), stroke(page: 2.5)])
+        let deletion = try XCTUnwrap(PaperPageDeletion(page: 1, pageCount: 3, geometry: geometry))
+        let removal = deletion.removal(from: original)
+        let earlier = stroke(page: 0.7)
+        let later = stroke(page: 1.6)
+        let below = stroke(page: 2.4)
+        var current = removal.drawing.strokes
+        current.append(contentsOf: [earlier, later, below])
+        let undone = try XCTUnwrap(removal.reinsertion(
+            into: PKDrawing(strokes: current), pageCount: 3, maximumPageCount: 12
+        ))
+        XCTAssertEqual(undone.pageCount, 4)
+        let byID = Dictionary(uniqueKeysWithValues: undone.drawing.strokes.map { ($0.id, $0) })
+        XCTAssertEqual(Set(byID.keys), Set(original.strokes.map(\.id) + [earlier.id, later.id, below.id]))
+        XCTAssertEqual(byID[earlier.id]?.transform, earlier.transform, "Ink before the removed page stays.")
+        for (made, page) in [(later, 2.6), (below, 3.4)] {
+            let midY = try XCTUnwrap(byID[made.id]).renderBounds.midY
+            XCTAssertEqual(Double(midY), page * height, accuracy: 2, "Later ink moves down with its page.")
+        }
+        XCTAssertEqual(byID[original.strokes[1].id]?.transform, original.strokes[1].transform)
+        XCTAssertEqual(byID[original.strokes[2].id]?.transform, original.strokes[2].transform)
+    }
+
+    /// A stroke moved by the deletion and since erased in part keeps its eraser mask through the
+    /// undo, regaining its exact former transform; one moved again since moves down by one page
+    /// from where it now is.
+    func testUndoKeepsChangesMadeToMovedStrokes() throws {
+        let original = PKDrawing(strokes: [stroke(page: 0.5), stroke(page: 2.5, length: 300), stroke(page: 3.5)])
+        let deletion = try XCTUnwrap(PaperPageDeletion(page: 1, pageCount: 4, geometry: geometry))
+        let removal = deletion.removal(from: original)
+        var strokes = removal.drawing.strokes
+        let line = strokes[1].renderBounds
+        let mask = CGRect(x: line.minX, y: line.minY - 10, width: line.width / 3, height: line.height + 20)
+        #if canImport(UIKit)
+        strokes[1].mask = UIBezierPath(rect: mask)
+        #else
+        strokes[1].mask = NSBezierPath(rect: mask)
+        #endif
+        let moved = strokes[2].transform.concatenating(CGAffineTransform(translationX: 25, y: 40))
+        strokes[2].transform = moved
+        let undone = try XCTUnwrap(removal.reinsertion(
+            into: PKDrawing(strokes: strokes), pageCount: 3, maximumPageCount: 12
+        ))
+        let erased = undone.drawing.strokes.first { $0.id == original.strokes[1].id }
+        XCTAssertEqual(erased?.transform, original.strokes[1].transform)
+        XCTAssertEqual(erased?.mask?.bounds, strokes[1].mask?.bounds, "The eraser's change stays.")
+        let lassoed = undone.drawing.strokes.first { $0.id == original.strokes[2].id }
+        XCTAssertEqual(lassoed?.transform, moved.concatenating(CGAffineTransform(translationX: 0, y: height)))
+    }
+
+    /// Redo deletes the page as it then is: ink made on it since the undo goes with it, and the
+    /// redo's own undo brings that ink back too.
+    func testRedoTakesInkMadeOnThePageSinceAndItsUndoReturnsIt() throws {
+        let original = PKDrawing(strokes: [stroke(page: 0.5), stroke(page: 1.5), stroke(page: 2.5)])
+        let deletion = try XCTUnwrap(PaperPageDeletion(page: 1, pageCount: 3, geometry: geometry))
+        let removal = deletion.removal(from: original)
+        let undone = try XCTUnwrap(removal.reinsertion(into: removal.drawing, pageCount: 2, maximumPageCount: 12))
+        let added = stroke(page: 1.3)
+        let redone = try XCTUnwrap(undone.removal(
+            from: PKDrawing(strokes: undone.drawing.strokes + [added]), pageCount: 3
+        ))
+        XCTAssertEqual(redone.drawing.strokes.map(\.id), removal.drawing.strokes.map(\.id))
+        XCTAssertEqual(Set(redone.removedStrokeIDs), [original.strokes[1].id, added.id])
+        let undoneAgain = try XCTUnwrap(redone.reinsertion(into: redone.drawing, pageCount: 2, maximumPageCount: 12))
+        XCTAssertEqual(undoneAgain.drawing.strokes.map(\.id), original.strokes.map(\.id) + [added.id])
+    }
+
+    /// A page added after the deletion stays after its undo: the page returns in its place and
+    /// the added page follows the pages after it.
+    func testUndoKeepsPagesAddedSince() throws {
+        let original = PKDrawing(strokes: [stroke(page: 0.5), stroke(page: 2.5)])
+        let deletion = try XCTUnwrap(PaperPageDeletion(page: 2, pageCount: 3, geometry: geometry))
+        let removal = deletion.removal(from: original)
+        let onAdded = stroke(page: 2.5)
+        let undone = try XCTUnwrap(removal.reinsertion(
+            into: PKDrawing(strokes: removal.drawing.strokes + [onAdded]), pageCount: 3, maximumPageCount: 12
+        ))
+        XCTAssertEqual(undone.pageCount, 4)
+        let midY = try XCTUnwrap(undone.drawing.strokes.first { $0.id == onAdded.id }).renderBounds.midY
+        XCTAssertEqual(Double(midY), 3.5 * height, accuracy: 2)
+    }
+
+    /// At the page limit the undo drops a blank last page to make room; when the last page holds
+    /// ink it refuses, as no ink is ever pushed off the paper.
+    func testUndoAtThePageLimitDropsOnlyABlankLastPage() throws {
+        let original = PKDrawing(strokes: [stroke(page: 3.5), stroke(page: 10.5)])
+        let deletion = try XCTUnwrap(PaperPageDeletion(page: 3, pageCount: 12, geometry: geometry))
+        let removal = deletion.removal(from: original)
+        let blank = try XCTUnwrap(removal.reinsertion(into: removal.drawing, pageCount: 12, maximumPageCount: 12))
+        XCTAssertEqual(blank.pageCount, 12)
+        XCTAssertEqual(blank.drawing.strokes.map(\.transform), original.strokes.map(\.transform))
+        let redone = try XCTUnwrap(blank.removal(from: blank.drawing, pageCount: 12))
+        XCTAssertEqual(redone.pageCount, 12, "Redo gives back the blank page the undo dropped.")
+        XCTAssertEqual(redone.drawing.strokes.map(\.transform), removal.drawing.strokes.map(\.transform))
+        let inked = PKDrawing(strokes: removal.drawing.strokes + [stroke(page: 11.5)])
+        XCTAssertNil(removal.reinsertion(into: inked, pageCount: 12, maximumPageCount: 12))
+        let below = PKDrawing(strokes: removal.drawing.strokes + [stroke(page: 12.3)])
+        XCTAssertNil(removal.reinsertion(into: below, pageCount: 12, maximumPageCount: 12),
+            "Ink below the paper is the last page's.")
+    }
+
+    // MARK: - The end of the paper
+
+    /// Only ink in the bottom fifth of the last page, or below it, reaches the paper's end.
+    func testOnlyInkInTheLastPagesBottomFifthIsNearTheEnd() {
+        let strokes = [stroke(page: 2.5), stroke(page: 2.85), stroke(page: 3.3), stroke(page: 1.9)]
+        XCTAssertEqual(geometry.strokesNearEnd(strokes, pageCount: 3), [strokes[1].id, strokes[2].id])
+        XCTAssertEqual(geometry.strokesNearEnd(strokes, pageCount: 4), [])
+        XCTAssertEqual(geometry.strokesNearEnd(strokes, pageCount: 0), [])
+        XCTAssertFalse(geometry.isNearEnd(maxY: .nan, pageCount: 3))
+    }
+
+    /// The strokes a tool use added are those its starting signature lacks: none for an eraser or
+    /// a lasso move, which change strokes already there.
+    func testASignatureFindsOnlyTheStrokesAddedSince() throws {
+        let first = stroke(page: 0.5)
+        var near = stroke(page: 2.9)
+        let begin = try InkDrawingSignature(PKDrawing(strokes: [first, near]))
+        near.transform = CGAffineTransform(translationX: 0, y: 30)
+        XCTAssertTrue(begin.strokesAdded(in: PKDrawing(strokes: [near])).isEmpty)
+        let added = stroke(page: 1.2)
+        XCTAssertEqual(begin.strokesAdded(in: PKDrawing(strokes: [first, near, added])).map(\.id), [added.id])
+    }
+
     // MARK: - Fixtures
 
     /// A horizontal pen stroke `length` points long whose middle sits `page` pages down the paper,

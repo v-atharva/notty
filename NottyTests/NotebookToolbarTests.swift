@@ -470,8 +470,9 @@ final class NotebookToolbarTests: XCTestCase {
     /// key takes room the first row leaves. Where the first row is the wider and the window fits the
     /// key as well, as in landscape on the 12.9-inch iPad, the rail grows by the key's room alone and
     /// still shows every planned tool. Where it cannot fit both, as in portrait on the 12.9-inch iPad,
-    /// the planned tools yield to the key and the second row governs again. The dock slots keep the
-    /// docked rail's size. The single compact row keeps the docked width, its strip giving up the room.
+    /// the planned tools stay as they were at the dock, the rail fills the width, and the tool row
+    /// scrolls the rest. The dock slots keep the docked rail's size. The single compact row keeps the
+    /// docked width, its strip giving up the room.
     func testFloatingRailEndsItsFirstRowWithItsCollapseKey() {
         let floating = EditorToolbarPreferences(
             placement: .floating(CGPoint(x: 0.5, y: 0.5)), isCollapsed: false, customSwatches: []
@@ -497,11 +498,14 @@ final class NotebookToolbarTests: XCTestCase {
             XCTAssertFalse(landscape.toolRowOverflows)
 
             let portrait = composition.rail(forHostWidth: 1_024)
-            XCTAssertTrue(docked.rail(forHostWidth: 1_024).showsUpcoming)
-            XCTAssertFalse(portrait.showsUpcoming, "The planned tools yield to the key.")
-            XCTAssertEqual(portrait.toolRow, docked.toolRow(includingUpcoming: false))
-            XCTAssertFalse(portrait.toolRowOverflows, "Every working tool and the key show.")
-            XCTAssertEqual(portrait.size, composition.rail(forHostWidth: 834).size, "The second row governs again.")
+            let dockedPortrait = docked.rail(forHostWidth: 1_024)
+            XCTAssertTrue(dockedPortrait.showsUpcoming)
+            XCTAssertTrue(portrait.showsUpcoming, "Undocking keeps the planned tools.")
+            XCTAssertEqual(portrait.toolRow, dockedPortrait.toolRow)
+            XCTAssertGreaterThanOrEqual(portrait.size.width, dockedPortrait.size.width, "Undocking never shrinks the rail.")
+            XCTAssertEqual(portrait.size.width, 1_024 - 2 * EditorToolbarLayout.margin, accuracy: 0.5, "It fills the width.")
+            XCTAssertEqual(portrait.size.height, dockedPortrait.size.height)
+            XCTAssertTrue(portrait.toolRowOverflows, "The tool row scrolls what the key leaves no room for.")
             for size in [CGSize(width: 834, height: 1_194), CGSize(width: 1_024, height: 1_366), CGSize(width: 1_366, height: 1_024)] {
                 XCTAssertEqual(composition.dockSizes(in: size), docked.dockSizes(in: size), "\(size)")
                 XCTAssertEqual(composition.shownDockSizes(in: size), docked.shownDockSizes(in: size), "\(size)")
@@ -1193,6 +1197,46 @@ final class NotebookToolbarTests: XCTestCase {
         XCTAssertNotEqual(standard, increased)
     }
 
+    /// On the rail's glass a swatch may lie over the paper or the near-black below it; either way
+    /// its colour, its inner ring or its light rim stands at least 3:1 from what is behind.
+    func testSwatchesOnGlassKeepAnEdgeOverThePaperAndTheDarkBelowIt() {
+        let backdrops = [NotebookTheme.paperIvory, NotebookTheme.backdropBelowPaper, NotebookTheme.backdropStone]
+            .map { NotebookSwatchShelf.color(from: $0.uiColor) }
+        let greys = (0...20).flatMap { index in
+            [1.0, 0.5].map { alpha in
+                EditorInkColor(red: Double(index) / 20, green: Double(index) / 20, blue: Double(index) / 20, alpha: alpha)
+            }
+        }
+        for backdrop in backdrops {
+            for color in EditorInkCatalog.swatches + EditorInkCatalog.presets.map(\.color) + greys {
+                XCTAssertTrue(edgeIsDefined(color, over: backdrop), "\(color) over \(backdrop)")
+            }
+        }
+        let rim = Self.composite(NotebookSwatchContrast.glassRim, over: backdrops[1])
+        XCTAssertGreaterThanOrEqual(rim.contrastRatio(against: backdrops[1]), 3, "The rim shows over the dark.")
+    }
+
+    private func edgeIsDefined(_ color: EditorInkColor, over backdrop: EditorInkColor) -> Bool {
+        let swatch = Self.composite(color, over: backdrop)
+        let shadow = NotebookSwatchShelf.color(from: NotebookTheme.shadowTone.uiColor)
+        let ring = NotebookSwatchContrast.isFaint(color)
+            ? NotebookSwatchShelf.color(from: NotebookTheme.glyphSecondary.uiColor)
+            : Self.composite(
+                EditorInkColor(red: shadow.red, green: shadow.green, blue: shadow.blue, alpha: NotebookTheme.swatchRingOpacity),
+                over: swatch
+            )
+        let rim = Self.composite(NotebookSwatchContrast.glassRim, over: backdrop)
+        return [swatch, ring, rim].contains { $0.contrastRatio(against: backdrop) >= 3 }
+    }
+
+    private static func composite(_ color: EditorInkColor, over background: EditorInkColor) -> EditorInkColor {
+        EditorInkColor(
+            red: color.red * color.alpha + background.red * (1 - color.alpha),
+            green: color.green * color.alpha + background.green * (1 - color.alpha),
+            blue: color.blue * color.alpha + background.blue * (1 - color.alpha)
+        )
+    }
+
     func testFaintSwatchesGetADarkRingAndCatalogueSwatchesKeepTheSoftOne() {
         for swatch in EditorInkCatalog.swatches + EditorInkCatalog.presets.map(\.color) {
             XCTAssertFalse(NotebookSwatchContrast.isFaint(swatch), "\(swatch) stands out from the ink row by itself.")
@@ -1548,8 +1592,8 @@ final class NotebookToolbarTests: XCTestCase {
                 "\(label): the planned tools show as a whole group or not at all."
             )
             XCTAssertLessThanOrEqual(rail.size.width, test.width - 2 * EditorToolbarLayout.margin, label)
-            // A floating rail ends its first row with the collapse key; the planned tools yield to it
-            // where both cannot fit, and the rail grows by the key only where that row governs.
+            // A floating rail ends its first row with the collapse key and keeps the planned tools as
+            // docked, growing by the key where that row governs and scrolling what the width can't fit.
             var floating = preferences
             floating.place(.floating(CGPoint(x: 0.5, y: 0.5)))
             let floatingRail = self.rail(for: floating, hostWidth: test.width, textSize: test.textSize)
@@ -1557,9 +1601,9 @@ final class NotebookToolbarTests: XCTestCase {
             let grip = NotebookToolbarComposition.gripColumnWidth
             let available = test.width - 2 * EditorToolbarLayout.margin
             let inkWidth = try XCTUnwrap(rail.inkRow, label).contentWidth + NotebookToolbarComposition.inkCapWidth
-            let keepsGroup = test.showsUpcoming
-                && grip + rail.toolRow.contentWidth + NotebookTheme.stripInsets.right + key <= available
-            XCTAssertEqual(floatingRail.showsUpcoming, keepsGroup, "\(label): the planned tools yield to the collapse key.")
+            XCTAssertEqual(floatingRail.showsUpcoming, test.showsUpcoming, "\(label): undocking keeps the planned tools.")
+            XCTAssertEqual(floatingRail.toolRow, rail.toolRow, label)
+            XCTAssertGreaterThanOrEqual(floatingRail.size.width, rail.size.width, "\(label): undocking never shrinks the rail.")
             let row = floatingRail.toolRow.contentWidth + NotebookTheme.stripInsets.right + key
             XCTAssertEqual(floatingRail.size.width, min(grip + max(row, inkWidth), available), accuracy: 0.001, label)
             XCTAssertEqual(floatingRail.size.height, rail.size.height, label)
@@ -1946,7 +1990,8 @@ final class NotebookToolbarTests: XCTestCase {
         let canvas = fixture.controller.canvasView
         let actions = NotebookToolbarActions(store: store)
         let key = try eraserKey(in: fixture.host)
-        XCTAssertFalse(key.showsMenuAsPrimaryAction, "A tap selects; only a touch and hold opens the menu.")
+        XCTAssertFalse(key.menuButton.isUserInteractionEnabled, "Only the key's own touch and hold opens the menu.")
+        XCTAssertFalse(key.menuButton.isAccessibilityElement)
         XCTAssertTrue(key.isEnabled)
         XCTAssertEqual(key.accessibilityLabel, "Eraser")
         XCTAssertEqual(key.accessibilityHint, "Touch and hold to choose object or pixel erasing.")
@@ -1958,13 +2003,14 @@ final class NotebookToolbarTests: XCTestCase {
         XCTAssertEqual(key.largeContentTitle, "Eraser")
         XCTAssertTrue(key.interactions.contains { $0 is UILargeContentViewerInteraction })
         XCTAssertEqual(try checkedModes(of: key), ["Object eraser": false, "Pixel eraser": false])
+        XCTAssertEqual(key.accessibilityCustomActions?.map(\.name), ["Object eraser", "Pixel eraser"])
 
         actions.select(.eraser(.bitmap))
         actions.select(.ink(.pen))
-        key.sendActions(for: .primaryActionTriggered)
+        XCTAssertTrue(key.accessibilityActivate())
         XCTAssertEqual(store.tool.kind, .eraser(.bitmap), "A tap returns to the eraser mode used last.")
         XCTAssertEqual((canvas.tool as? PKEraserTool)?.eraserType, .bitmap)
-        key.sendActions(for: .primaryActionTriggered)
+        XCTAssertTrue(key.accessibilityActivate())
         XCTAssertEqual(store.tool.kind, .eraser(.bitmap), "A second tap keeps the eraser.")
         try await NotebookTestFixtures.waitUntil { key.accessibilityValue == "Pixel" }
         XCTAssertEqual(key.accessibilityTraits, [.button, .selected])
@@ -1983,7 +2029,7 @@ final class NotebookToolbarTests: XCTestCase {
         XCTAssertTrue(key.isAccessibilityElement, "A paused rail stays in sight, dimmed.")
         let centre = fixture.host.convert(CGPoint(x: key.bounds.midX, y: key.bounds.midY), from: key)
         XCTAssertFalse(fixture.hit(centre).isDescendant(of: fixture.controller.view), "Its touches stay off the page.")
-        key.sendActions(for: .primaryActionTriggered)
+        XCTAssertFalse(key.accessibilityActivate())
         try modeAction("Pixel eraser", of: key).performWithSender(nil, target: nil)
         XCTAssertEqual(store.tool.kind, .ink(.pen), "A paused toolbar's eraser changes nothing.")
         fixture.controller.setInputGate(.open)
@@ -2022,7 +2068,7 @@ final class NotebookToolbarTests: XCTestCase {
             }
 
             try openMenu(of: key)
-            XCTAssertTrue(key.isMenuPresented)
+            XCTAssertTrue(key.menuButton.isMenuPresented)
             XCTAssertTrue(rig.chrome.isPresenting, "The menu holds the tools from the moment it opens.")
             XCTAssertTrue(rig.chrome.state.pins.contains(.presentation))
             await clock.release(expiry)
@@ -2040,7 +2086,7 @@ final class NotebookToolbarTests: XCTestCase {
             await NotebookTestFixtures.drainMainQueue()
             XCTAssertTrue(rig.chrome.isPresenting, "An end reported late never clears a menu opened again.")
             try closeMenu(of: key)
-            XCTAssertFalse(key.isMenuPresented)
+            XCTAssertFalse(key.menuButton.isMenuPresented)
             try await NotebookTestFixtures.waitUntil { !rig.chrome.isPresenting }
             XCTAssertTrue(rig.store.areToolsHidden, "The hide takes effect once the menu ends.")
             await clock.releaseAll()
@@ -2147,34 +2193,34 @@ final class NotebookToolbarTests: XCTestCase {
             - (rail.inkRowOverflows ? NotebookTheme.controlSize : 0)
     }
 
-    private func eraserKey(in view: UIView) throws -> NotebookEraserMenuButton {
-        func find(_ view: UIView) -> NotebookEraserMenuButton? {
-            (view as? NotebookEraserMenuButton) ?? view.subviews.lazy.compactMap(find).first
+    private func eraserKey(in view: UIView) throws -> NotebookEraserKeyView {
+        func find(_ view: UIView) -> NotebookEraserKeyView? {
+            (view as? NotebookEraserKeyView) ?? view.subviews.lazy.compactMap(find).first
         }
         return try XCTUnwrap(find(view), "The tool strip holds the eraser key.")
     }
 
     /// Each eraser mode the key's menu offers, and whether it is checked as the one in use.
-    private func checkedModes(of key: NotebookEraserMenuButton) throws -> [String: Bool] {
-        let actions = try XCTUnwrap(key.menu?.children as? [UIAction])
+    private func checkedModes(of key: NotebookEraserKeyView) throws -> [String: Bool] {
+        let actions = try XCTUnwrap(key.menuButton.menu?.children as? [UIAction])
         return Dictionary(uniqueKeysWithValues: actions.map { ($0.title, $0.image != nil) })
     }
 
     /// The menu's entry for an eraser mode, as UIKit performs it when chosen.
-    private func modeAction(_ title: String, of key: NotebookEraserMenuButton) throws -> any UIMenuLeaf {
-        try XCTUnwrap((key.menu?.children as? [UIAction])?.first { $0.title == title })
+    private func modeAction(_ title: String, of key: NotebookEraserKeyView) throws -> any UIMenuLeaf {
+        try XCTUnwrap((key.menuButton.menu?.children as? [UIAction])?.first { $0.title == title })
     }
 
     /// What UIKit tells the key as a touch and hold opens its menu, with the configuration the key
     /// itself provides, and as the menu ends.
-    private func openMenu(of key: NotebookEraserMenuButton) throws {
-        let (interaction, configuration) = try menuConfiguration(of: key)
-        key.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: nil)
+    private func openMenu(of key: NotebookEraserKeyView) throws {
+        let (interaction, configuration) = try menuConfiguration(of: key.menuButton)
+        key.menuButton.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: nil)
     }
 
-    private func closeMenu(of key: NotebookEraserMenuButton) throws {
-        let (interaction, configuration) = try menuConfiguration(of: key)
-        key.contextMenuInteraction(interaction, willEndFor: configuration, animator: nil)
+    private func closeMenu(of key: NotebookEraserKeyView) throws {
+        let (interaction, configuration) = try menuConfiguration(of: key.menuButton)
+        key.menuButton.contextMenuInteraction(interaction, willEndFor: configuration, animator: nil)
     }
 
     private func menuConfiguration(

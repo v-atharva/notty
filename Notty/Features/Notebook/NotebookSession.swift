@@ -72,10 +72,24 @@ final class NotebookSession: ObservableObject {
     let statusModel: NotebookSavePresentationModel
     let limitsModel = NotebookLimitsPresentationModel()
     let commandModel = NotebookCanvasCommandModel()
+    /// Whether the status bar lies over a dark backdrop, which its text style follows.
+    let statusBarModel = NotebookStatusBarModel()
     /// The alert that confirms a page deletion the Notebook menu asks for.
-    private(set) lazy var pageDeletionPrompt = NotebookPageDeletionPrompt { [weak self] target in
-        self?.deletePage(target) ?? false
-    }
+    private(set) lazy var pageDeletionPrompt: NotebookPageDeletionPrompt = {
+        let prompt = NotebookPageDeletionPrompt { [weak self] target in
+            self?.deletePage(target) ?? false
+        }
+        // The page asked about is marked on the paper, and the header and tools are held, from the
+        // request until the alert closes. The pin follows the prompt itself rather than a view's
+        // change of state, which SwiftUI can drop when updates repeat within a frame.
+        let presentation = UUID()
+        prompt.onTargetChange = { [weak self] target in
+            guard let self else { return }
+            canvasControls?.markPage?(target?.page)
+            writingChrome.setPresentation(presentation, isPresented: target != nil)
+        }
+        return prompt
+    }()
     private var canvasControls: NotebookCanvasControls?
     private var undoAvailability = NotebookUndoAvailability.unavailable
     private var paletteSuppressed = false
@@ -410,7 +424,12 @@ final class NotebookSession: ObservableObject {
         }
         let availability = canvasControls?.currentAvailability() ?? undoAvailability
         guard !availability.isUsingTool else { return }
-        guard NotebookPaperMetrics.isNearPaperEnd(workingDrawing, pageCount: pageCount) else {
+        // The strokes that asked must still be on the paper and near its end; other ink already
+        // resting there never asks.
+        let askingStrokes = intent.completion.nearEndStrokes
+        guard NotebookPaperMetrics.isNearPaperEnd(
+            workingDrawing.strokes.lazy.filter { askingStrokes.contains($0.id) }, pageCount: pageCount
+        ) else {
             extentIntent = nil
             return
         }

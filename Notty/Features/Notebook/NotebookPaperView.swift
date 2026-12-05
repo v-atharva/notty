@@ -32,6 +32,9 @@ class NotebookPaperView: UIView {
     /// zoom with the page, so nothing blurs while scrolling or zooming.
     let leadingShadowLayer = CAGradientLayer()
     let trailingShadowLayer = CAGradientLayer()
+    /// A wash in the alert tone over the page a deletion is asked about, beneath the dividers and
+    /// the ink, from the menu's request until the alert closes.
+    let markedPageLayer = CALayer()
     private(set) var boundaryLayers: [CALayer] = []
     private(set) var geometryUpdates = 0
     private(set) var viewportUpdates = 0
@@ -78,6 +81,9 @@ class NotebookPaperView: UIView {
         grainLayer.anchorPoint = .zero
         grainLayer.isHidden = accessibility.prefersPlainMaterials
         contentLayer.addSublayer(grainLayer)
+        markedPageLayer.isHidden = true
+        markedPageLayer.opacity = Self.markedPageOpacity
+        contentLayer.addSublayer(markedPageLayer)
         // Each band is darkest where it touches the paper.
         for (shadow, start, end) in [
             (leadingShadowLayer, CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5)),
@@ -201,11 +207,23 @@ class NotebookPaperView: UIView {
         }
     }
 
+    static let markedPageOpacity: Float = 0.12
+
+    /// Washes `rect`, in page points, as the page a deletion is asked about; nil clears it.
+    func markPage(_ rect: CGRect?) {
+        withoutAnimations {
+            markedPageLayer.isHidden = rect == nil
+            if let rect { markedPageLayer.frame = rect }
+        }
+    }
+
     /// Resolves the edge and divider tones for this view's traits.
     private func applyLineTones() {
         let edge = NotebookTheme.paperEdge.cgColor(for: traitCollection)
         let divider = NotebookTheme.paperDivider.cgColor(for: traitCollection)
+        let mark = NotebookTheme.alertGlyph.cgColor(for: traitCollection)
         withoutAnimations {
+            markedPageLayer.backgroundColor = mark
             for line in edgeLayers {
                 line.backgroundColor = edge
             }

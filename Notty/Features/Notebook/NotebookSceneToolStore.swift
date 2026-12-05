@@ -20,6 +20,8 @@ final class NotebookSceneToolStore: ObservableObject {
     @Published private(set) var isToolbarAvailable = false
     /// Incremented when an Apple Pencil gesture asks for the tools to be shown.
     @Published private(set) var revealRequest: UInt64 = 0
+    /// An Apple Pencil gesture asked for the palette during a stroke, which opens as it ends.
+    private var revealsAfterStroke = false
     /// True while the writing view keeps the tools out of sight. The toolbar keeps its
     /// placement and preferences; only whether it shows changes.
     @Published private(set) var areToolsHidden = false
@@ -95,6 +97,7 @@ final class NotebookSceneToolStore: ObservableObject {
     /// only when it changes and the toolbar's views are not invalidated for nothing.
     private func resetOwnerState() {
         if isToolbarAvailable { isToolbarAvailable = false }
+        revealsAfterStroke = false
     }
 
     func setToolbarAvailable(_ available: Bool, for controller: NotebookViewController) {
@@ -204,16 +207,39 @@ final class NotebookSceneToolStore: ObservableObject {
 
     /// A gesture that asks for the palette brings the tools up to stay. One that switches the tool
     /// shows them briefly, so the change is seen while the writing view keeps the page clear.
-    func handlePencil(_ preference: EditorPencilTapPreference, from controller: NotebookViewController) {
+    ///
+    /// A palette asked for during a stroke opens once the stroke ends, so neither the tools nor
+    /// their second row move beside the pen; a tool switch is shown at once, as the canvas takes
+    /// it between strokes.
+    func handlePencil(
+        _ preference: EditorPencilTapPreference, from controller: NotebookViewController, duringStroke: Bool = false
+    ) {
         guard activeController === controller, isToolbarAvailable else { return }
         var reveal = false
         let before = tool
         update { reveal = $0.handlePencilDoubleTap(preference) }
         if reveal {
-            revealRequest &+= 1
-            writingChrome?.reveal(.sticky)
+            if duringStroke {
+                revealsAfterStroke = true
+            } else {
+                revealPalette()
+            }
         } else if tool != before {
             writingChrome?.reveal(.transient)
         }
+    }
+
+    /// The stroke under way on `controller`'s canvas has ended; opens a palette asked for during
+    /// it, unless the stroke was cut short, as when the canvas leaves the screen.
+    func strokeEnded(on controller: NotebookViewController, opensPalette: Bool = true) {
+        guard revealsAfterStroke, activeController === controller else { return }
+        revealsAfterStroke = false
+        guard opensPalette, isToolbarAvailable else { return }
+        revealPalette()
+    }
+
+    private func revealPalette() {
+        revealRequest &+= 1
+        writingChrome?.reveal(.sticky)
     }
 }

@@ -32,6 +32,8 @@ final class NotebookEndOfNotebookCard: UIView {
     private(set) var addPage = AddPage.available
     /// Runs when the Add page key is tapped while it is available.
     var onAddPage: (() -> Void)?
+    /// Where the Add page key lies in the card, as its face lays it out.
+    private(set) var addKeyFrame = CGRect.null
     let diagnostics: Diagnostics
     /// Hosts the card's face. The view controller that shows the card adopts it as a child, so
     /// it receives the appearance and trait updates a hosted SwiftUI view expects.
@@ -79,10 +81,10 @@ final class NotebookEndOfNotebookCard: UIView {
         self.configuration = configuration
         self.addPage = addPage
         host.rootView = NotebookEndOfNotebookCardContent(
-            addPage: addPage, contentSize: contentSize, diagnostics: diagnostics
-        ) { [weak self] in
-            self?.addPageTapped()
-        }
+            addPage: addPage, contentSize: contentSize, diagnostics: diagnostics,
+            onAddPage: { [weak self] in self?.addPageTapped() },
+            onAddKeyFrame: { [weak self] in self?.addKeyFrame = $0 }
+        )
         let fitted = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
         let size = CGSize(width: width, height: fitted.height.rounded(.up))
         withoutAnimations {
@@ -95,6 +97,15 @@ final class NotebookEndOfNotebookCard: UIView {
         guard addPage == .available else { return }
         onAddPage?()
     }
+
+    /// Only the Add page key takes a finger: a drag that starts anywhere else on the card reaches
+    /// the canvas beneath and scrolls the page, as it would on the paper. Apple Pencil stays on the
+    /// card wherever it touches, so it never draws on the paper beneath.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point, with: event) else { return nil }
+        if event?.allTouches?.contains(where: { $0.type == .pencil }) == true { return hit }
+        return addKeyFrame.contains(point) ? hit : nil
+    }
 }
 
 /// The card's face: a caps label naming the end of the notebook, then the export key, shown
@@ -106,6 +117,10 @@ struct NotebookEndOfNotebookCardContent: View {
     let contentSize: UIContentSizeCategory
     let diagnostics: NotebookEndOfNotebookCard.Diagnostics
     let onAddPage: () -> Void
+    /// Told where the Add page key lies in the card, so the card can leave the rest of its
+    /// surface to the page beneath.
+    var onAddKeyFrame: (CGRect) -> Void = { _ in }
+    private nonisolated static let space = "NotebookEndOfNotebookCard"
 
     var body: some View {
         let _ = diagnostics.bodyCount += 1
@@ -125,6 +140,7 @@ struct NotebookEndOfNotebookCardContent: View {
         .padding(NotebookTheme.detailPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { NotebookPanelShell() }
+        .coordinateSpace(.named(Self.space))
         .environment(\.dynamicTypeSize, DynamicTypeSize(contentSize) ?? .large)
     }
 
@@ -162,5 +178,6 @@ struct NotebookEndOfNotebookCardContent: View {
         .buttonStyle(NotebookActionKeyStyle(kind: .secondary))
         .disabled(!isAddEnabled)
         .accessibilityHint(addHint ?? "")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { onAddKeyFrame($0) }
     }
 }

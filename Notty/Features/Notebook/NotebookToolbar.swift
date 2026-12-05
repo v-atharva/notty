@@ -372,9 +372,10 @@ struct NotebookToolbarComposition: Equatable {
     /// The rail grows to show every tool, including the planned ones, up to the window's width
     /// inside its margins. The planned tools show as a whole group or not at all, and the rows
     /// scroll whatever does not fit. The single compact row always scrolls on to the planned tools.
-    /// A floating rail ends its first row with its collapse key. A working control comes before the
-    /// planned ones, so where the window cannot fit the key and the whole group, the group gives
-    /// way; where the second row is the wider, the key takes room the first row leaves.
+    /// A floating rail ends its first row with its collapse key. Whether the planned tools show is
+    /// decided as at the dock, so undocking never drops them and shrinks the rail: where the window
+    /// cannot fit the key as well, the rail fills the width and its tool row scrolls the rest; where
+    /// the second row is the wider, the key takes room the first row leaves.
     func rail(forHostWidth width: CGFloat) -> NotebookToolbarRail {
         rail(forHostWidth: width, endsWithCollapseKey: showsCollapseControl)
     }
@@ -387,12 +388,10 @@ struct NotebookToolbarComposition: Equatable {
         let complete = toolRow(includingUpcoming: true)
         let ink = foldsInkOptions ? nil : inkRow(swatches)
         let inkWidth = ink.map { $0.contentWidth + Self.inkCapWidth } ?? 0
-        var railWidth = min(grip + max(complete.contentWidth + cap, inkWidth), available)
-        let showsUpcoming = foldsInkOptions || grip + complete.contentWidth + cap <= railWidth
-        if !showsUpcoming {
-            railWidth = min(grip + max(working.contentWidth + cap, inkWidth), available)
-        }
+        let dockedCap = toolCapWidth(endsWithCollapseKey: false)
+        let showsUpcoming = foldsInkOptions || grip + complete.contentWidth + dockedCap <= available
         let tools = showsUpcoming ? complete : working
+        let railWidth = min(grip + max(tools.contentWidth + cap, inkWidth), available)
         let rows = railWidth - grip
         return NotebookToolbarRail(
             orientation: .horizontal, size: CGSize(width: railWidth, height: expandedHeight),
@@ -1528,7 +1527,7 @@ private struct NotebookToolButton: View {
 }
 
 /// Opens the eraser in its last mode on tap; touch and hold chooses object or pixel erasing. The
-/// key draws like every other, while a UIKit button over it takes the touches: a SwiftUI menu never
+/// key draws like every other, while a UIKit view over it takes the touches: a SwiftUI menu never
 /// reports that it is open, and the writing view must keep the tools in sight beneath it.
 @MainActor
 private struct NotebookEraserButton: View {
@@ -1551,7 +1550,7 @@ private struct NotebookEraserButton: View {
             isSelected: isSelected, isPressed: isPressed, shape: .well
         )
         .overlay {
-            // A button style rings the key from its own focus; here the UIKit button reports it.
+            // A button style rings the key from its own focus; here the UIKit view reports it.
             if isFocused && isEnabled {
                 NotebookKeyStyle.Background(shape: .well, isSelected: false, isPressed: false, isFocused: true)
             }
@@ -1577,90 +1576,80 @@ private struct NotebookEraserKey: UIViewRepresentable {
     @Binding var isPressed: Bool
     @Binding var isFocused: Bool
 
-    func makeUIView(context: Context) -> NotebookEraserMenuButton {
-        NotebookEraserMenuButton()
+    func makeUIView(context: Context) -> NotebookEraserKeyView {
+        NotebookEraserKeyView()
     }
 
-    func updateUIView(_ button: NotebookEraserMenuButton, context: Context) {
+    func updateUIView(_ key: NotebookEraserKeyView, context: Context) {
         let pressed = $isPressed
         let focused = $isFocused
-        button.update(
+        key.update(
             selectedMode: selectedMode, actions: actions, isEnabled: isEnabled, isHiding: isHiding,
             reportPress: { pressed.wrappedValue = $0 }, reportFocus: { focused.wrappedValue = $0 }
         )
     }
 
-    static func dismantleUIView(_ button: NotebookEraserMenuButton, coordinator: ()) {
-        button.dismantle()
+    static func dismantleUIView(_ key: NotebookEraserKeyView, coordinator: ()) {
+        key.dismantle()
     }
 }
 
-/// A button without a look of its own: a tap selects the eraser in its last mode, and a touch and
-/// hold opens the menu of eraser modes. While that menu is open the toolbar's store keeps the
-/// writing view's tools and header in sight, as it does for the toolbar's popovers and sheets.
-/// A scroll view never takes back a touch it has handed to a control, so a finger that rests on
-/// the key before dragging leaves an overflowing strip where it is; a quick drag still scrolls it.
-final class NotebookEraserMenuButton: UIButton {
-    static func symbol(for mode: EditorEraserMode?) -> String {
-        mode == .bitmap ? "eraser.line.dashed" : "eraser"
-    }
-
-    /// Identifies the menu to the writing view while it is open.
-    private let presentationID = UUID()
+/// A key without a look of its own: a tap selects the eraser in its last mode, and a touch and
+/// hold opens the menu of eraser modes.
+///
+/// It is a plain view rather than a control, as a scroll view never takes back a touch it has
+/// handed to a control: a finger that rests on the key and then drags scrolls an overflowing strip
+/// as it would from any other key. The menu is a button's own, presented from the hold, so it looks
+/// and anchors as every button menu does; the button takes no touches of its own.
+final class NotebookEraserKeyView: UIView {
+    /// Presents the modes' menu and reports while it is open.
+    let menuButton = NotebookEraserMenuButton()
     private var actions: NotebookToolbarActions?
-    private var builtMode: EditorEraserMode??
     private var reportPress: @MainActor (Bool) -> Void = { _ in }
     private var reportFocus: @MainActor (Bool) -> Void = { _ in }
-    /// True while SwiftUI updates the button, when its state must not be reported back at once.
+    /// True while SwiftUI updates the key, when its state must not be reported back at once.
     private var isUpdating = false
     private var isShowingFocus = false
     private var isHidingRail = false
-    private(set) var isMenuPresented = false
-    /// The store told that the menu opened, which is told when it ends.
-    private weak var presentationStore: NotebookSceneToolStore?
+    private(set) var isEnabled = true
 
-    init() {
-        super.init(frame: .zero)
-        showsMenuAsPrimaryAction = false
-        accessibilityLabel = "Eraser"
-        accessibilityHint = "Touch and hold to choose object or pixel erasing."
-        addInteraction(UIToolTipInteraction(defaultToolTip: "Eraser"))
-        // The key beneath draws the toolbar's own focus ring.
-        focusEffect = nil
-        showsLargeContentViewer = true
-        largeContentTitle = "Eraser"
-        scalesLargeContentImage = true
-        addInteraction(UILargeContentViewerInteraction())
-        addAction(UIAction { [weak self] _ in self?.actions?.selectEraser() }, for: .primaryActionTriggered)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("Use init().")
-    }
-
-    override var isHighlighted: Bool {
+    /// Whether a finger is down on the key, which the key beneath shows sunk.
+    var isHighlighted = false {
         didSet {
             guard isHighlighted != oldValue else { return }
             report { $0.reportPress($0.isHighlighted) }
         }
     }
 
-    override var canBecomeFocused: Bool {
-        super.canBecomeFocused && !isHidingRail
+    init() {
+        super.init(frame: .zero)
+        menuButton.isUserInteractionEnabled = false
+        menuButton.isAccessibilityElement = false
+        addSubview(menuButton)
+        isAccessibilityElement = true
+        accessibilityLabel = "Eraser"
+        accessibilityHint = "Touch and hold to choose object or pixel erasing."
+        addInteraction(UIToolTipInteraction(defaultToolTip: "Eraser"))
+        showsLargeContentViewer = true
+        largeContentTitle = "Eraser"
+        scalesLargeContentImage = true
+        addInteraction(UILargeContentViewerInteraction())
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        addGestureRecognizer(tap)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        addGestureRecognizer(hold)
+        tap.require(toFail: hold)
     }
 
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        let focused = context.nextFocusedView === self
-        guard isShowingFocus != focused else { return }
-        isShowingFocus = focused
-        report { $0.reportFocus($0.isShowingFocus) }
+    required init?(coder: NSCoder) {
+        fatalError("Use init().")
     }
 
-    /// - Parameter isHiding: true while the writing view hides the rail, from the moment the hide
-    ///   begins. SwiftUI's hit testing and accessibility hiding never reach inside a UIKit view, so
-    ///   the button itself gives up its touches, keyboard focus and place among assistive
-    ///   technology's elements, whether or not the rail is disabled by then.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        menuButton.frame = bounds
+    }
+
     func update(
         selectedMode: EditorEraserMode?, actions: NotebookToolbarActions, isEnabled: Bool, isHiding: Bool,
         reportPress: @escaping @MainActor (Bool) -> Void, reportFocus: @escaping @MainActor (Bool) -> Void
@@ -1672,31 +1661,146 @@ final class NotebookEraserMenuButton: UIButton {
         self.reportFocus = reportFocus
         self.isEnabled = isEnabled
         // A disabled key leaves its touches to what lies beneath: a paused rail's shell, which keeps
-        // them, or a hidden rail's page.
+        // them, or a hidden rail's page. SwiftUI's hit testing and accessibility hiding never reach
+        // inside a UIKit view, so the key itself gives up its touches, keyboard focus and place
+        // among assistive technology's elements while the writing view hides the rail.
         isUserInteractionEnabled = isEnabled && !isHiding
         isAccessibilityElement = !isHiding
         if isHidingRail != isHiding {
             isHidingRail = isHiding
             setNeedsFocusUpdate()
         }
-        isSelected = selectedMode != nil
-        var traits: UIAccessibilityTraits = isSelected ? [.button, .selected] : .button
+        if !isUserInteractionEnabled { isHighlighted = false }
+        var traits: UIAccessibilityTraits = selectedMode != nil ? [.button, .selected] : .button
         if !isEnabled { traits.insert(.notEnabled) }
         accessibilityTraits = traits
         accessibilityValue = selectedMode.map { $0 == .vector ? "Object" : "Pixel" }
+        largeContentImage = UIImage(systemName: NotebookEraserMenuButton.symbol(for: selectedMode))
+        menuButton.update(selectedMode: selectedMode, actions: actions, isEnabled: isEnabled)
+        accessibilityCustomActions = menuButton.modeActions.map { action in
+            UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
+                guard let self, self.isEnabled else { return false }
+                action.performWithSender(nil, target: nil)
+                return true
+            }
+        }
+    }
+
+    /// SwiftUI is removing the key, possibly with its menu open, and with it the key it reports to.
+    func dismantle() {
+        reportPress = { _ in }
+        reportFocus = { _ in }
+        menuButton.dismantle()
+    }
+
+    @objc private func tapped() {
+        guard isEnabled else { return }
+        menuButton.sendActions(for: .primaryActionTriggered)
+    }
+
+    @objc private func held(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began, isEnabled else { return }
+        isHighlighted = false
+        menuButton.performPrimaryAction()
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled else { return false }
+        tapped()
+        return true
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        isHighlighted = true
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        isHighlighted = false
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        isHighlighted = false
+    }
+
+    override var canBecomeFocused: Bool {
+        isEnabled && isUserInteractionEnabled && !isHidingRail
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        let focused = context.nextFocusedView === self
+        guard isShowingFocus != focused else { return }
+        isShowingFocus = focused
+        report { $0.reportFocus($0.isShowingFocus) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard isShowingFocus, presses.contains(where: { $0.type == .select }) else {
+            super.pressesEnded(presses, with: event)
+            return
+        }
+        tapped()
+    }
+
+    /// Hands a change of the key's state to the key beneath, a turn later if SwiftUI is updating
+    /// the key, as its state must not change during that update.
+    private func report(_ change: @escaping @MainActor (NotebookEraserKeyView) -> Void) {
+        guard isUpdating else { return change(self) }
+        Task { [weak self] in
+            guard let self else { return }
+            change(self)
+        }
+    }
+}
+
+/// The button whose menu offers the eraser modes. It takes no touches itself: the key over it
+/// sends its action on a tap and presents its menu on a touch and hold. While that menu is open
+/// the toolbar's store keeps the writing view's tools and header in sight, as it does for the
+/// toolbar's popovers and sheets.
+final class NotebookEraserMenuButton: UIButton {
+    static func symbol(for mode: EditorEraserMode?) -> String {
+        mode == .bitmap ? "eraser.line.dashed" : "eraser"
+    }
+
+    /// Identifies the menu to the writing view while it is open.
+    private let presentationID = UUID()
+    private var actions: NotebookToolbarActions?
+    private var builtMode: EditorEraserMode??
+    private(set) var isMenuPresented = false
+    /// The store told that the menu opened, which is told when it ends.
+    private weak var presentationStore: NotebookSceneToolStore?
+
+    init() {
+        super.init(frame: .zero)
+        // Presented from the key's hold; the key's tap sends the primary action itself.
+        showsMenuAsPrimaryAction = true
+        focusEffect = nil
+        addAction(UIAction { [weak self] _ in self?.actions?.selectEraser() }, for: .primaryActionTriggered)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("Use init().")
+    }
+
+    /// The menu's entries, one for each eraser mode.
+    var modeActions: [UIAction] { menu?.children.compactMap { $0 as? UIAction } ?? [] }
+
+    func update(selectedMode: EditorEraserMode?, actions: NotebookToolbarActions, isEnabled: Bool) {
+        self.actions = actions
+        self.isEnabled = isEnabled
         guard builtMode != .some(selectedMode) else { return }
         builtMode = .some(selectedMode)
-        largeContentImage = UIImage(systemName: Self.symbol(for: selectedMode))
         menu = UIMenu(children: [
             modeAction("Object eraser", mode: .vector, selectedMode: selectedMode),
             modeAction("Pixel eraser", mode: .bitmap, selectedMode: selectedMode),
         ])
     }
 
-    /// SwiftUI is removing the button, possibly with its menu open, and with it the key it reports to.
+    /// The key is being removed, possibly with the menu open.
     func dismantle() {
-        reportPress = { _ in }
-        reportFocus = { _ in }
         contextMenuInteraction?.dismissMenu()
         setMenuPresented(false)
     }
@@ -1739,16 +1843,6 @@ final class NotebookEraserMenuButton: UIButton {
         Task { [weak self] in
             if self?.isMenuPresented == true { return }
             store?.setToolbarPresentation(id, isPresented: false)
-        }
-    }
-
-    /// Hands a change of the button's state to the key beneath, a turn later if SwiftUI is updating
-    /// the button, as its state must not change during that update.
-    private func report(_ change: @escaping @MainActor (NotebookEraserMenuButton) -> Void) {
-        guard isUpdating else { return change(self) }
-        Task { [weak self] in
-            guard let self else { return }
-            change(self)
         }
     }
 }
@@ -1953,13 +2047,24 @@ private struct NotebookColorHighlight: View {
 }
 
 /// The hairline inside a swatch that keeps it defined on the shell and in a well. A colour too
-/// faint to stand out from the ink row by itself gets a dark ring instead.
+/// faint to stand out from the ink row by itself gets a dark ring instead. On the rail's glass,
+/// which shows the paper or the near-black below it, a light rim outside the ring defines a dark
+/// swatch over the dark.
 private struct NotebookSwatchRing: View {
     let color: EditorInkColor
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.notebookKeysOnGlass) private var isOnGlass
 
     var body: some View {
-        Circle().strokeBorder(tone, lineWidth: NotebookTheme.shellBorderWidth)
+        Circle()
+            .strokeBorder(tone, lineWidth: NotebookTheme.shellBorderWidth)
+            .background {
+                if isOnGlass {
+                    Circle()
+                        .strokeBorder(NotebookSwatchContrast.glassRim.swiftUIColor, lineWidth: NotebookTheme.shellBorderWidth)
+                        .padding(-NotebookTheme.shellBorderWidth)
+                }
+            }
     }
 
     private var tone: Color {
@@ -2009,6 +2114,14 @@ enum NotebookSwatchContrast {
         let light = NotebookSwatchShelf.color(from: NotebookTheme.paperIvory.uiColor)
         return dark.contrastRatio(against: surface) >= light.contrastRatio(against: surface)
             ? NotebookTheme.glyph : NotebookTheme.paperIvory
+    }
+
+    /// The light rim outside a swatch on the rail's glass.
+    static var glassRim: EditorInkColor {
+        let ivory = NotebookSwatchShelf.color(from: NotebookTheme.paperIvory.uiColor)
+        return EditorInkColor(
+            red: ivory.red, green: ivory.green, blue: ivory.blue, alpha: NotebookTheme.swatchGlassRimOpacity
+        )
     }
 
     /// True for a colour under 3:1 against the ink row, which its own edge cannot define.

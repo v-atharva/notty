@@ -424,6 +424,13 @@ public struct InkDrawingSignature: @unchecked Sendable, Equatable {
         constructionWork = work
     }
 
+    /// The strokes of `drawing` this signature does not hold, in drawing order: the ink a tool
+    /// use added since the signature was taken.
+    public func strokesAdded(in drawing: PKDrawing) -> [PKStroke] {
+        let held = Set(entries.map(\.id))
+        return drawing.strokes.filter { !held.contains($0.id) }
+    }
+
     public func compared(to other: Self) -> Comparison {
         var work = InkCodec.WorkMetrics()
         if captureID == other.captureID {

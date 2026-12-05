@@ -607,6 +607,38 @@ struct NotebookStatusCard<Primary: View, Secondary: View>: View {
     }
 }
 
+/// A dismissible notice over the bottom of the open notebook, clear of the header and just above
+/// the home indicator. It never takes the screen the way an alert does, so it can follow another
+/// presentation at once.
+struct NotebookNotice: View {
+    let message: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(NotebookTheme.glyph.color)
+                .padding([.vertical, .leading], NotebookTheme.popoverPadding)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.callout.weight(.semibold))
+                    .frame(width: NotebookTheme.controlSize, height: NotebookTheme.controlSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(NotebookKeyStyle())
+            .accessibilityLabel("Dismiss")
+            .help("Dismiss")
+            // Inset like a readout cell in the tray, so a pressed well stays clear of the shell's edge.
+            .padding(.trailing, NotebookTheme.readoutInset)
+        }
+        .background { NotebookPanelShell(cornerRadius: NotebookTheme.compactPanelCornerRadius) }
+        .frame(maxWidth: NotebookTheme.statusCardMaxWidth)
+        .padding(.horizontal, NotebookTheme.sectionSpacing)
+        .padding(.bottom, NotebookTheme.sectionSpacing)
+    }
+}
+
 extension View {
     /// Centres a status card on the paper, scrolling it when a large text size makes it taller
     /// than the screen. The padding keeps the card's shadow clear of the edges.

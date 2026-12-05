@@ -51,6 +51,10 @@ final class NotebookViewController: UIViewController {
     var canvasView: PKCanvasView { canvas }
     var drawingToolStore: NotebookSceneToolStore? { toolStore }
     var onUndoAvailabilityChange: ((NotebookUndoAvailability) -> Void)?
+    /// Told whether the status bar lies over the near-black below the last page, where its dark
+    /// text would not read.
+    var onStatusBarBackdropChange: ((Bool) -> Void)?
+    private(set) var isStatusBarOverDarkBackdrop = false
     var onToolCompletion: ((NotebookToolCompletion) -> Void)?
     var onInteractionInterrupted: (() -> Void)?
     /// Hears the user's own scrolling and tool use, which hide and reveal the header and tools.
@@ -97,6 +101,10 @@ final class NotebookViewController: UIViewController {
     let pageUnfold: NotebookPageUnfold?
     /// Hears the last finger leave the page, which ends a scroll the user stopped with a tap.
     let fingerLiftObserver = NotebookFingerLiftObserver()
+    /// A finger tap on the paper, which dismisses the end card where nothing can scroll it away.
+    private let paperTapRecognizer = NotebookPaperTapRecognizer()
+    /// A tap asked for the end card to go once the page has eased back to its resting end.
+    private var dismissesEndCardAfterScroll = false
     /// How long after the canvas appears the card is first built, clear of the work of opening
     /// the notebook; replaceable in tests before the canvas appears.
     var endCardPreparationDelay: TimeInterval = 0.5
@@ -140,6 +148,8 @@ final class NotebookViewController: UIViewController {
     static let endCardActionName = "End of notebook options"
     /// The undo and redo menus' name for a page deletion.
     static let deletePageActionName = "Delete Page"
+    /// Spoken when undoing a deletion finds every page in use at the page limit.
+    static let reinsertionRefusal = "The page can't come back while the last page holds writing and the notebook is full"
     /// The shortest the scroll on to an added page may take, in seconds, however late it sets off.
     private static let shortestArrival: CFTimeInterval = PageUnfoldTimeline.arrivalDuration / 2_000
 
@@ -268,6 +278,8 @@ final class NotebookViewController: UIViewController {
 
         fingerLiftObserver.onLift = { [weak self] in self?.fingersLifted() }
         canvas.addGestureRecognizer(fingerLiftObserver)
+        paperTapRecognizer.addTarget(self, action: #selector(paperTapped(_:)))
+        canvas.addGestureRecognizer(paperTapRecognizer)
         view.addSubview(paperView)
         view.addSubview(canvas)
         endOfNotebookCard.onAddPage = { [weak self] in self?.addPageFromEndCard() }
@@ -279,6 +291,8 @@ final class NotebookViewController: UIViewController {
             [UITraitPreferredContentSizeCategory.self]
         ) { (controller: NotebookViewController, _: UITraitCollection) in
             controller.updateEndOfNotebookCard()
+            // A card hidden now is built for the new text size before it is next needed.
+            controller.prepareEndCardSoon()
         }
         updatePaperGeometry()
         updateContentExtent()
@@ -301,6 +315,8 @@ final class NotebookViewController: UIViewController {
             releaseEndCardOnceLeftView()
             return
         }
+        // The card's width follows the window's, so it is built again for the new size at rest.
+        prepareEndCardSoon()
 
         let hadViewport = previousViewportSize.width > 0
         // A scroll on to an added page aims at the end it had before the resize.
@@ -431,7 +447,7 @@ final class NotebookViewController: UIViewController {
     func handlePencilPreference(_ preference: EditorPencilTapPreference) {
         guard !isTornDown, allowsEditing, inputGate.keepsToolbar, !paletteSuppressed,
               ownsToolStore, let toolStore else { return }
-        toolStore.handlePencil(preference, from: self)
+        toolStore.handlePencil(preference, from: self, duringStroke: canvas.hasActiveTool)
     }
 
     func setEditingEnabled(_ enabled: Bool) {
@@ -447,6 +463,8 @@ final class NotebookViewController: UIViewController {
         inputGate = gate
         if gate == .open { capacityHistoryActionReserved = false }
         guard isViewLoaded else { return }
+        // The card's Add page key follows the gate, so a hidden card is built for it at rest.
+        prepareEndCardSoon()
         canvas.permitsMutation = gate.allowsMutation
         canvas.permitsHistoryAccess = gate.keepsToolbar
         if gate == .open { acquireToolStore() }
@@ -537,6 +555,7 @@ final class NotebookViewController: UIViewController {
         toolBeginGeneration = nil
         canvas.hasActiveTool = false
         if let pendingTool { applyTool(pendingTool) }
+        if ownsToolStore { toolStore?.strokeEnded(on: self, opensPalette: false) }
         endHaltedFling()
         releaseHeldInsets()
         publishUndoAvailability()
@@ -615,6 +634,8 @@ final class NotebookViewController: UIViewController {
         // where the whole notebook still fits on screen and the card would otherwise stay.
         dismissEndCard()
         updatePaperViewport()
+        // Reaching the page limit changes the card's Add page key.
+        prepareEndCardSoon()
         let page = CGRect(x: 0, y: previousHeight, width: logicalWidth, height: logicalHeight - previousHeight)
         guard added == 1, !isTornDown, isAppearing || isCanvasVisible, view.window != nil,
               NotebookPageUnfold.isVisible(page: page, in: canvas) else { return }
@@ -720,6 +741,34 @@ final class NotebookViewController: UIViewController {
         return geometry.mostVisiblePage(top: Double(top), bottom: Double(bottom), pageCount: pageCount)
     }
 
+    /// The page the Notebook menu offers to delete. The paper first comes to rest where it is, as
+    /// a tap on it would bring it: a fling still decelerating and the scroll on to an added page
+    /// both stop, so the page offered is the one that stays in view.
+    func pageToOfferForDeletion() -> Int? {
+        guard !isTornDown else { return nil }
+        stopArrival()
+        if canvas.isDecelerating {
+            canvas.setContentOffset(canvas.contentOffset, animated: false)
+            endHaltedFling()
+            writingChrome?.userScrollEnded()
+            settleEnd()
+            prepareEndCardSoon()
+        }
+        return mostVisiblePage
+    }
+
+    /// Marks `page` on the paper as the one a deletion is asked about; nil, or a page the paper
+    /// no longer has, clears the mark.
+    func markPageForDeletion(_ page: Int?) {
+        guard let page, (0..<pageCount).contains(page), !isTornDown else {
+            paperView.markPage(nil)
+            return
+        }
+        let top = CGFloat(geometry.boundaryPosition(at: page))
+        let bottom = CGFloat(geometry.boundaryPosition(at: page + 1))
+        paperView.markPage(CGRect(x: 0, y: top, width: logicalWidth, height: bottom - top))
+    }
+
     /// Whether a page can be deleted now: the notebook is open for writing, no stroke is under
     /// way, and another page would remain.
     var canDeletePage: Bool {
@@ -728,8 +777,9 @@ final class NotebookViewController: UIViewController {
     }
 
     /// Deletes `page`, counted from zero: its ink goes and the later pages move up to close the
-    /// gap, kept as one edit through the session's saves. One undo restores the exact drawing and
-    /// page count, and redo deletes the page again; pages added in between stay.
+    /// gap, kept as one edit through the session's saves. Undo puts the page back and redo deletes
+    /// it again, each as the inverse of the other on the paper as it then is, so ink and pages
+    /// added in between stay, whether or not the canvas's undo stack knew of them.
     ///
     /// The canvas's undo stack is cleared before the deletion is registered on it. Its earlier
     /// entries are PencilKit's own stroke actions, recorded against the drawing being replaced,
@@ -748,35 +798,47 @@ final class NotebookViewController: UIViewController {
         // The session keeps the drawing being replaced before it is.
         _ = captureBarrier()
         guard canDeletePage, let manager = retainedUndoManager else { return false }
-        let before = PaperState(drawing: canvas.drawing, pageCount: pageCount)
-        let after = PaperState(drawing: deletion.apply(to: before.drawing), pageCount: deletion.remainingPageCount)
-        replacePaper(with: after)
+        let removal = deletion.removal(from: canvas.drawing)
+        replacePaper(with: PaperState(drawing: removal.drawing, pageCount: removal.pageCount))
         manager.removeAllActions()
-        registerRestore(of: before, over: after.pageCount, in: manager)
+        registerReinsertion(of: removal, in: manager)
         publishUndoAvailability()
         return true
     }
 
-    /// Registers the step that puts `state` back on paper of `pageCount` pages. Run by an undo, it
-    /// registers the redo, and the other way round, from the paper as the step finds it rather
-    /// than as it was registered: pages added since may hold ink that the steps above it on the
-    /// stack bring back, so the reverse step must keep them.
-    ///
-    /// Nor does a step take away pages added since it was registered, which are not the
-    /// deletion's: it changes the page count only by the page the deletion took or its undo gave
-    /// back, within the page limit, and never restores fewer pages than `state` had.
-    private func registerRestore(of state: PaperState, over pageCount: Int, in manager: UndoManager) {
+    /// Registers the undo of a page deletion, which puts the page back into the paper as the step
+    /// finds it and registers the redo. At the page limit the page returns only in place of a
+    /// blank last page; if the last page holds ink the paper is left as it is and VoiceOver says
+    /// why, as no ink is ever pushed off the paper.
+    private func registerReinsertion(of removal: PaperPageRemoval, in manager: UndoManager) {
         manager.registerUndo(withTarget: self) { [weak manager] controller in
             guard !controller.isTornDown, let manager else { return }
             // The session keeps the drawing being replaced before it is.
             _ = controller.captureBarrier()
-            let replaced = PaperState(drawing: controller.canvas.drawing, pageCount: controller.pageCount)
-            let added = max(replaced.pageCount - pageCount, 0)
-            let restored = PaperState(
-                drawing: state.drawing, pageCount: min(state.pageCount + added, Self.maximumPageCount)
-            )
-            controller.replacePaper(with: restored)
-            controller.registerRestore(of: replaced, over: restored.pageCount, in: manager)
+            guard let reinsertion = removal.reinsertion(
+                into: controller.canvas.drawing, pageCount: controller.pageCount,
+                maximumPageCount: Self.maximumPageCount
+            ) else {
+                AccessibilityNotification.Announcement(Self.reinsertionRefusal).post()
+                return
+            }
+            controller.replacePaper(with: PaperState(drawing: reinsertion.drawing, pageCount: reinsertion.pageCount))
+            controller.registerDeletion(of: reinsertion, in: manager)
+        }
+        manager.setActionName(Self.deletePageActionName)
+    }
+
+    /// Registers the redo of a page deletion, which deletes the page again from the paper as the
+    /// step finds it and registers the undo.
+    private func registerDeletion(of reinsertion: PaperPageReinsertion, in manager: UndoManager) {
+        manager.registerUndo(withTarget: self) { [weak manager] controller in
+            guard !controller.isTornDown, let manager else { return }
+            _ = controller.captureBarrier()
+            guard let removal = reinsertion.removal(from: controller.canvas.drawing, pageCount: controller.pageCount) else {
+                return
+            }
+            controller.replacePaper(with: PaperState(drawing: removal.drawing, pageCount: removal.pageCount))
+            controller.registerReinsertion(of: removal, in: manager)
         }
         manager.setActionName(Self.deletePageActionName)
     }
@@ -791,6 +853,8 @@ final class NotebookViewController: UIViewController {
         // A frost still clearing belongs to a page that has moved or gone.
         pageUnfold?.finish()
         let offset = canvas.contentOffset
+        // A page marked for deletion has moved or gone.
+        paperView.markPage(nil)
         adjustingLayout {
             isReplacingPaper = true
             canvas.drawing = state.drawing
@@ -813,6 +877,11 @@ final class NotebookViewController: UIViewController {
         isAppearing = false
         isCanvasVisible = false
         onUndoAvailabilityChange = nil
+        if isStatusBarOverDarkBackdrop {
+            isStatusBarOverDarkBackdrop = false
+            onStatusBarBackdropChange?(false)
+        }
+        onStatusBarBackdropChange = nil
         for observer in undoObservers { NotificationCenter.default.removeObserver(observer) }
         undoObservers.removeAll()
         let manager = retainedUndoManager ?? canvas.nativeUndoManager
@@ -887,7 +956,18 @@ final class NotebookViewController: UIViewController {
             width: view.bounds.width, safeTop: view.safeAreaInsets.top,
             isOverPaper: canvas.zoomScale >= view.bounds.width / logicalWidth * 0.999
         )
+        updateStatusBarBackdrop()
         updateEndOfNotebookCard()
+    }
+
+    /// The near-black below the last page spans the window, so the status bar lies over it once
+    /// the page's foot has risen past the middle of the status bar.
+    private func updateStatusBarBackdrop() {
+        let paperFoot = logicalHeight * canvas.zoomScale - canvas.contentOffset.y
+        let isOverDark = !isTornDown && paperFoot < view.safeAreaInsets.top / 2
+        guard isOverDark != isStatusBarOverDarkBackdrop else { return }
+        isStatusBarOverDarkBackdrop = isOverDark
+        onStatusBarBackdropChange?(isOverDark)
     }
 
     // MARK: - End of notebook
@@ -1040,6 +1120,40 @@ final class NotebookViewController: UIViewController {
         endPull = nil
         updateInsets()
         updateEndOfNotebookCard()
+    }
+
+    /// Whether the whole notebook fits on screen, so the page cannot leave its resting end and no
+    /// scroll can take the card away.
+    private var wholeNotebookFitsOnScreen: Bool {
+        restingEndOffsetY <= -canvas.contentInset.top + 0.5
+    }
+
+    @objc private func paperTapped(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        let card = endOfNotebookCard
+        guard card.isHidden || !card.frame.contains(recognizer.location(in: view)) else { return }
+        dismissEndCardOnTap()
+    }
+
+    /// A tap on the paper outside the card. Where the whole notebook fits on screen no scroll can
+    /// take the card away, so the tap dismisses it, easing a lifted page back to its end first.
+    func dismissEndCardOnTap() {
+        guard isEndCardRevealed, wholeNotebookFitsOnScreen, !canvas.hasActiveTool, !canvas.isDragging,
+              !canvas.isDecelerating, !canvas.isZooming, !canvas.isZoomBouncing else { return }
+        guard canvas.contentOffset.y > restingEndOffsetY + 0.5 else {
+            dismissEndCard()
+            return
+        }
+        dismissesEndCardAfterScroll = true
+        adjustingLayout {
+            canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: restingEndOffsetY), animated: true)
+        }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        guard dismissesEndCardAfterScroll else { return }
+        dismissesEndCardAfterScroll = false
+        dismissEndCard()
     }
 
     /// The pull or the fling past the end has run its course: the card stays if it was revealed
@@ -1321,6 +1435,7 @@ extension NotebookViewController: PKCanvasViewDelegate {
         canvas.hasActiveTool = false
         writingChrome?.toolEnded()
         if let pendingTool { applyTool(pendingTool) }
+        if ownsToolStore { toolStore?.strokeEnded(on: self) }
         endHaltedFling()
         releaseHeldInsets()
         publishUndoAvailability()
@@ -1334,9 +1449,11 @@ extension NotebookViewController: PKCanvasViewDelegate {
             let comparison = begin.compared(to: end)
             observationWork.add(comparison.work)
             if !comparison.isEqual {
+                // Only the ink this tool use added can ask for another page: an eraser or a lasso
+                // adds none, and ink already near the end asked when it was written.
                 onToolCompletion?(NotebookToolCompletion(
                     generation: observedGeneration, pageCount: pageCount,
-                    nearPaperEnd: NotebookPaperMetrics.isNearPaperEnd(canvas.drawing, pageCount: pageCount),
+                    nearEndStrokes: geometry.strokesNearEnd(begin.strokesAdded(in: canvas.drawing), pageCount: pageCount),
                     capturedAt: observation.capturedAt, uptime: observation.uptime
                 ))
             }
@@ -1361,6 +1478,7 @@ extension NotebookViewController: PKCanvasViewDelegate {
         // The user moving the page ends any claim that it rested at its top when a resize began.
         resizeCapture = nil
         endMomentum = nil
+        dismissesEndCardAfterScroll = false
         stopArrival()
         let offset = canvas.contentOffset.y
         let end = endOffsetY
@@ -1513,6 +1631,25 @@ private final class ArrivalLinkTarget: NSObject {
             return
         }
         controller.advanceArrival(link)
+    }
+}
+
+/// A finger tap that never takes touches from scrolling, zooming or drawing.
+@MainActor
+final class NotebookPaperTapRecognizer: UITapGestureRecognizer, UIGestureRecognizerDelegate {
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        delegate = self
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 }
 

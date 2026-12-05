@@ -183,7 +183,9 @@ struct NotebookLibraryHost: View {
                 .id(session.notebookID)
                 .overlay(alignment: .bottom) {
                     if let failure = model.creationFailure {
-                        selectionFailureBanner(failure)
+                        NotebookNotice(message: "The new notebook could not be selected. \(failure.message)") {
+                            model.dismissCreationFailure()
+                        }
                     }
                 }
             case .recoveryRequired:
@@ -218,35 +220,6 @@ struct NotebookLibraryHost: View {
         .background { NotebookTheme.paperIvory.color.ignoresSafeArea() }
         .preferredColorScheme(.light)
         .task { await model.load() }
-    }
-
-    /// The notice that a new notebook could not be selected. It lies over the bottom of the open
-    /// notebook, clear of the header and just above the home indicator, and can be dismissed to
-    /// uncover the page beneath it.
-    private func selectionFailureBanner(_ failure: NotebookSaveFailure) -> some View {
-        HStack(spacing: 0) {
-            Text("The new notebook could not be selected. \(failure.message)")
-                .font(.callout)
-                .foregroundStyle(NotebookTheme.glyph.color)
-                .padding([.vertical, .leading], NotebookTheme.popoverPadding)
-            Button {
-                model.dismissCreationFailure()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.callout.weight(.semibold))
-                    .frame(width: NotebookTheme.controlSize, height: NotebookTheme.controlSize)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(NotebookKeyStyle())
-            .accessibilityLabel("Dismiss")
-            .help("Dismiss")
-            // Inset like a readout cell in the tray, so a pressed well stays clear of the shell's edge.
-            .padding(.trailing, NotebookTheme.readoutInset)
-        }
-        .background { NotebookPanelShell(cornerRadius: NotebookTheme.compactPanelCornerRadius) }
-        .frame(maxWidth: NotebookTheme.statusCardMaxWidth)
-        .padding(.horizontal, NotebookTheme.sectionSpacing)
-        .padding(.bottom, NotebookTheme.sectionSpacing)
     }
 
     /// Separate statements of a card's message, one per line.

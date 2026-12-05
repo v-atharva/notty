@@ -434,7 +434,7 @@ final class NotebookWritingStatusTests: XCTestCase {
         try await waitForSuspendedSave(probe, after: 0, session: session)
         let accepted = session.pendingEdits
         let request = NotebookToolCompletion(
-            generation: 8, pageCount: 3, nearPaperEnd: true,
+            generation: 8, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
             capturedAt: Date(timeIntervalSince1970: 8), uptime: 8
         )
         session.completedTool(request, ownerID: seed.ownerID)
@@ -479,6 +479,43 @@ final class NotebookWritingStatusTests: XCTestCase {
         XCTAssertEqual(saved?.content.strokes.map(\.id), later.strokes.map(\.id))
     }
 
+    /// A request for another page lapses when the stroke that asked is gone before it applies,
+    /// even though other ink still rests near the end of the paper.
+    func testDeferredExtentLapsesWhenTheAskingStrokeIsGone() async throws {
+        let (session, probe, root) = try await makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        await probe.setSuspendSave()
+        let seed = session.makeCanvasSeed()
+        let controls = WritingCanvasControlsProbe()
+        session.attachCanvas(ownerID: seed.ownerID, observations: { nil }, controls: controls.controls)
+        var resting = NotebookTestFixtures.stroke(x: 300)
+        resting.transform = CGAffineTransform(
+            translationX: 0, y: CGFloat(NotebookPaperMetrics.geometry.pageHeight) * 2.9
+        )
+        let asking = nearEndDrawing().strokes
+        for index in 1...8 {
+            session.recordObservation(
+                NotebookCanvasObservation(
+                    generation: UInt64(index), drawing: PKDrawing(strokes: [resting] + asking),
+                    capturedAt: Date(timeIntervalSince1970: Double(index)), uptime: Double(index)
+                ), ownerID: seed.ownerID
+            )
+        }
+        try await waitForSuspendedSave(probe, after: 0, session: session)
+        session.completedTool(
+            NotebookToolCompletion(generation: 8, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
+                capturedAt: Date(timeIntervalSince1970: 8), uptime: 8), ownerID: seed.ownerID
+        )
+        session.recordObservation(
+            NotebookCanvasObservation(generation: 9, drawing: PKDrawing(strokes: [resting]),
+                capturedAt: Date(timeIntervalSince1970: 9), uptime: 9), ownerID: seed.ownerID
+        )
+        await probe.releaseSave()
+        await session.waitUntilSettled()
+        XCTAssertEqual(session.pageCount, 3)
+        XCTAssertTrue(controls.appliedPageCounts.isEmpty)
+    }
+
     func testDeferredExtentIsDiscardedWhenCurrentDrawingFallsBelowThreshold() async throws {
         let (session, probe, root) = try await makeSession()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -496,7 +533,7 @@ final class NotebookWritingStatusTests: XCTestCase {
         }
         try await waitForSuspendedSave(probe, after: 0, session: session)
         session.completedTool(
-            NotebookToolCompletion(generation: 8, pageCount: 3, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 8, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
                 capturedAt: Date(timeIntervalSince1970: 8), uptime: 8), ownerID: seed.ownerID
         )
         session.recordObservation(
@@ -528,7 +565,7 @@ final class NotebookWritingStatusTests: XCTestCase {
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         session.completedTool(
-            NotebookToolCompletion(generation: 1, pageCount: 3, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 1, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         await session.waitUntilSettled()
@@ -540,7 +577,7 @@ final class NotebookWritingStatusTests: XCTestCase {
         session.updateUndoAvailability(.unavailable, ownerID: replacement.ownerID)
         XCTAssertEqual(session.pageCount, 3)
         session.completedTool(
-            NotebookToolCompletion(generation: 1, pageCount: 3, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 1, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         XCTAssertTrue(newer.appliedPageCounts.isEmpty)
@@ -561,7 +598,7 @@ final class NotebookWritingStatusTests: XCTestCase {
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         session.completedTool(
-            NotebookToolCompletion(generation: 1, pageCount: 3, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 1, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         await session.waitUntilSettled()
@@ -593,7 +630,7 @@ final class NotebookWritingStatusTests: XCTestCase {
         )
         let accepted = session.pendingEdits
         session.completedTool(
-            NotebookToolCompletion(generation: 1, pageCount: 3, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 1, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         await session.waitUntilSettled()
@@ -659,7 +696,7 @@ final class NotebookWritingStatusTests: XCTestCase {
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         let drawingEdit = try XCTUnwrap(session.pendingEdits.last)
-        let completion = NotebookToolCompletion(generation: 1, pageCount: 3, nearPaperEnd: true,
+        let completion = NotebookToolCompletion(generation: 1, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
             capturedAt: Date(timeIntervalSince1970: 10), uptime: 10)
         session.completedTool(completion, ownerID: seed.ownerID)
         XCTAssertEqual(session.pageCount, 3)
@@ -710,7 +747,7 @@ final class NotebookWritingStatusTests: XCTestCase {
         )
         let accepted = session.pendingEdits
         session.completedTool(
-            NotebookToolCompletion(generation: 1, pageCount: 12, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 1, pageCount: 12, nearEndStrokes: [stroke.id],
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         XCTAssertEqual(session.pendingEdits, accepted)
@@ -741,7 +778,7 @@ final class NotebookWritingStatusTests: XCTestCase {
         )
         let accepted = try XCTUnwrap(session.pendingEdits.last)
         session.completedTool(
-            NotebookToolCompletion(generation: 1, pageCount: 3, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 1, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         session.cancelCanvasToolCompletion(ownerID: UUID())
@@ -798,7 +835,7 @@ final class NotebookWritingStatusTests: XCTestCase {
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         session.completedTool(
-            NotebookToolCompletion(generation: 1, pageCount: 3, nearPaperEnd: true,
+            NotebookToolCompletion(generation: 1, pageCount: 3, nearEndStrokes: [Self.nearEndStrokeID],
                 capturedAt: Date(timeIntervalSince1970: 10), uptime: 10), ownerID: seed.ownerID
         )
         let first = session.pendingEdits
@@ -932,8 +969,11 @@ final class NotebookWritingStatusTests: XCTestCase {
         )
     }
 
+    /// The stroke written near the end of the paper, whose tool use asks for another page.
+    private static let nearEndStrokeID = UUID()
+
     private func nearEndDrawing(x: CGFloat = 20) -> PKDrawing {
-        var stroke = NotebookTestFixtures.stroke(x: x)
+        var stroke = NotebookTestFixtures.stroke(id: Self.nearEndStrokeID, x: x)
         stroke.transform = CGAffineTransform(
             translationX: 0, y: CGFloat(NotebookPaperMetrics.geometry.pageHeight) * 2.9
         )

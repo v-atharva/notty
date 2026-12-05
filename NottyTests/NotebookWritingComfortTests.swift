@@ -372,11 +372,49 @@ final class NotebookWritingComfortTests: XCTestCase {
         XCTAssertEqual(completions.count, 1)
     }
 
+    /// Only ink a tool use adds near the end asks for another page. Ink already resting there, as
+    /// on the last page after a page before it was deleted, never does: a stroke written higher up
+    /// and an eraser stroke near the end both leave the paper as long as it is.
+    func testOnlyInkAddedNearTheEndAsksForAnotherPage() async throws {
+        let resting = nearEndStroke()
+        let fixture = try await presentController(drawing: PKDrawing(strokes: [resting]))
+        defer { fixture.close() }
+        let controller = fixture.controller
+        let canvas = controller.canvasView
+        canvas.delegate = nil
+        var completions: [NotebookToolCompletion] = []
+        controller.onObservation = { _ in .capacity }
+        controller.onToolCompletion = { completions.append($0) }
+
+        let higher = NotebookTestFixtures.stroke(x: 300)
+        controller.canvasViewDidBeginUsingTool(canvas)
+        canvas.drawing = PKDrawing(strokes: [resting, higher])
+        controller.canvasViewDrawingDidChange(canvas)
+        controller.canvasViewDidEndUsingTool(canvas)
+        XCTAssertEqual(completions.count, 1)
+        XCTAssertFalse(try XCTUnwrap(completions.last).nearPaperEnd)
+
+        controller.canvasViewDidBeginUsingTool(canvas)
+        canvas.drawing = PKDrawing(strokes: [higher])
+        controller.canvasViewDrawingDidChange(canvas)
+        controller.canvasViewDidEndUsingTool(canvas)
+        XCTAssertEqual(completions.count, 2)
+        XCTAssertFalse(try XCTUnwrap(completions.last).nearPaperEnd, "Erasing adds no ink.")
+
+        let written = nearEndStroke()
+        controller.canvasViewDidBeginUsingTool(canvas)
+        canvas.drawing = PKDrawing(strokes: [higher, written])
+        controller.canvasViewDrawingDidChange(canvas)
+        controller.canvasViewDidEndUsingTool(canvas)
+        XCTAssertEqual(try XCTUnwrap(completions.last).nearEndStrokes, [written.id])
+        controller.tearDown()
+    }
+
     func testPaperEndEligibilityRejectsEmptyAndEarlierInk() {
-        XCTAssertFalse(NotebookPaperMetrics.isNearPaperEnd(PKDrawing(), pageCount: 3))
-        let early = PKDrawing(strokes: [NotebookTestFixtures.stroke()])
+        XCTAssertFalse(NotebookPaperMetrics.isNearPaperEnd([], pageCount: 3))
+        let early = [NotebookTestFixtures.stroke()]
         XCTAssertFalse(NotebookPaperMetrics.isNearPaperEnd(early, pageCount: 3))
-        let end = PKDrawing(strokes: [nearEndStroke()])
+        let end = [nearEndStroke()]
         XCTAssertTrue(NotebookPaperMetrics.isNearPaperEnd(end, pageCount: 3))
         XCTAssertFalse(NotebookPaperMetrics.isNearPaperEnd(end, pageCount: 0))
     }

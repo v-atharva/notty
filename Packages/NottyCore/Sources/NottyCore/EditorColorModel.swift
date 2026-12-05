@@ -121,8 +121,13 @@ public enum EditorColorField: CaseIterable, Sendable {
 
     public static let maximumDigits = 3
 
+    /// The values the field accepts. Alpha stops at 1, as an ink with none would draw nothing.
     public var range: ClosedRange<Int> {
-        self == .hue ? 0...360 : 0...100
+        switch self {
+        case .hue: 0...360
+        case .saturation, .brightness: 0...100
+        case .alpha: 1...100
+        }
     }
 
     /// Whether `text` may stand in a field while it is typed: digits only, at most three.

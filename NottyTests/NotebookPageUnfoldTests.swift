@@ -31,15 +31,16 @@ final class NotebookPageUnfoldTests: XCTestCase {
     func testUniformsAreLaidOutAsTheShaderReadsThem() {
         typealias Uniforms = NotebookPageUnfold.Uniforms
         XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.glass), 0)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.size), 16)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.pixelsPerPoint), 24)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.tilt), 32)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.eyeDistance), 36)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.blurSpread), 40)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.darkening), 44)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.maximumTaps), 48)
-        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.distanceScale), 52)
-        XCTAssertEqual(MemoryLayout<Uniforms>.stride, 64, "the shader's struct rounds up to its float4's alignment")
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.side), 16)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.size), 32)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.pixelsPerPoint), 40)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.tilt), 48)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.eyeDistance), 52)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.blurSpread), 56)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.darkening), 60)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.maximumTaps), 64)
+        XCTAssertEqual(MemoryLayout<Uniforms>.offset(of: \Uniforms.distanceScale), 68)
+        XCTAssertEqual(MemoryLayout<Uniforms>.stride, 80, "the shader's struct rounds up to its float4's alignment")
     }
 
     // MARK: - Frames
@@ -227,7 +228,7 @@ final class NotebookPageUnfoldTests: XCTestCase {
         XCTAssertGreaterThan(distinct.count, 12, "the grain varies along a row")
     }
 
-    func testTheBackdropShowsWhereTheKernelMissesThePage() async throws {
+    func testTheStoneBesideThePageShowsWhereTheKernelMissesItsSides() async throws {
         let unfold = try await readyUnfold()
         let source = Self.flat(Self.ivory)
         let frame = try render(unfold, source: source, tilt: 27)
@@ -241,10 +242,17 @@ final class NotebookPageUnfoldTests: XCTestCase {
                 value, Self.ivory[channel] * attenuation, accuracy: 2.0 / 255, "the page's own colour, darkened"
             )
         }
-        let edge = frame.luminance(x: 0, y: y)
-        let backdrop = Self.luminance(Self.backdrop) * attenuation
-        XCTAssertLessThan(edge, frame.luminance(x: frame.width / 2, y: y) - 0.02, "the dark mixes in at the side")
-        XCTAssertGreaterThan(edge, backdrop - 0.02)
+        // The kernel at the side takes in the stone beside the paper, so the edge lies between stone and paper,
+        // never pulled toward the near-black below the page.
+        for x in [0, frame.width - 1] {
+            let edge = frame.color(x: x, y: y)
+            for (channel, value) in [edge.x, edge.y, edge.z].enumerated() {
+                let low = min(Self.ivory[channel], Self.stone[channel]) * attenuation
+                let high = max(Self.ivory[channel], Self.stone[channel]) * attenuation
+                XCTAssertGreaterThanOrEqual(value, low - 2.0 / 255, "stone, not dark, mixes in at \(x)")
+                XCTAssertLessThanOrEqual(value, high + 2.0 / 255, "stone, not dark, mixes in at \(x)")
+            }
+        }
     }
 
     // MARK: - Playing
@@ -661,6 +669,13 @@ final class NotebookPageUnfoldTests: XCTestCase {
     private static var backdrop: SIMD3<Double> {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         NotebookTheme.backdropBelowPaper.uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return SIMD3(Double(red), Double(green), Double(blue))
+    }
+
+    /// The stone beside the paper, which the frost shows wherever its kernel misses the page's sides.
+    private static var stone: SIMD3<Double> {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        NotebookTheme.backdropStone.uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         return SIMD3(Double(red), Double(green), Double(blue))
     }
 

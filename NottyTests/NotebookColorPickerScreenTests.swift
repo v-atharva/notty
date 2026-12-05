@@ -124,8 +124,12 @@ final class NotebookColorPickerScreenTests: XCTestCase {
         XCTAssertTrue(screen.view.accessibilityViewIsModal, "VoiceOver stays on the screen, not the notebook beneath.")
         XCTAssertTrue(screen.isFirstResponder, "Keyboard commands reach the screen, not the notebook beneath.")
         XCTAssertEqual(screen.view.backgroundColor, NotebookTheme.backdropStone.uiColor)
-        XCTAssertEqual(screen.view.subviews, [screen.scratchpad.view, screen.panel, screen.toast.view, screen.exitHint, screen.shadeBar],
-                       "The panel, the scratchpad, the toast, the hint and the shades: no Done or Cancel keys.")
+        XCTAssertEqual(screen.view.subviews, [screen.cards, screen.shadeBar])
+        let cards = [screen.scratchpad.view!, screen.panel, screen.toast.view!, screen.exitHint]
+        let order = cards.compactMap { screen.cards.subviews.firstIndex(of: $0) }
+        XCTAssertEqual(order.count, cards.count, "The scratchpad, the panel, the toast and the hint lie on the cards.")
+        XCTAssertEqual(order, order.sorted(), "The panel passes over the scratchpad; no Done or Cancel keys.")
+        XCTAssertFalse(screen.cards.subviews.contains { $0 is UIButton }, "No Done or Cancel keys.")
         XCTAssertEqual(screen.exitHint.text, "Tap anywhere to exit")
         XCTAssertEqual(screen.exitHint.textColor, NotebookTheme.glyphSecondary.uiColor)
         XCTAssertTrue(screen.exitHint.adjustsFontForContentSizeCategory)
@@ -1008,6 +1012,42 @@ final class NotebookColorPickerScreenTests: XCTestCase {
         let fields = screen.panel.convert(screen.panel.field(.alpha).frame, to: screen.view)
         XCTAssertLessThanOrEqual(fields.maxY, keyboard.minY, "The fields stay in sight above the keyboard.")
         XCTAssertLessThanOrEqual(screen.exitHint.frame.maxY, keyboard.minY)
+
+        // Too short even for the smallest picker, the cards' top lies above the safe area; a drag
+        // brings it out from under the status bar.
+        let safeTop = screen.view.safeAreaInsets.top
+        let resting = screen.panel.convert(screen.panel.bounds, to: screen.view)
+        XCTAssertLessThan(resting.minY, safeTop)
+        XCTAssertTrue(screen.cards.isScrollEnabled)
+        let inset = screen.cards.contentInset.top
+        screen.cards.contentOffset.y = -inset
+        let revealed = screen.panel.convert(screen.panel.bounds, to: screen.view)
+        XCTAssertEqual(revealed.minY - resting.minY, inset, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(revealed.minY, safeTop + NotebookTheme.colorScreenMargin - 0.5, "The title comes into view.")
+        XCTAssertFalse(screen.exitsOnTap(at: CGPoint(x: revealed.midX, y: revealed.minY + 4)), "A tap on the scrolled panel stays.")
+
+        // The cards scroll only from where nothing else drags: the square, the slider and the
+        // scratchpad keep their touches, and typing in a field never moves the cards by itself.
+        for part: UIView in [screen.panel.square, screen.panel.hueSlider, screen.scratchpad.canvas] {
+            XCTAssertFalse(screen.cards.touchesShouldCancel(in: part), "\(type(of: part)) keeps its drag.")
+        }
+        screen.cards.contentOffset = .zero
+        screen.panel.hexField.becomeFirstResponder()
+        await NotebookTestFixtures.drainMainQueue()
+        screen.view.layoutIfNeeded()
+        XCTAssertEqual(screen.cards.contentOffset, .zero, "A field being typed in leaves the cards at rest.")
+        _ = screen.panel.finishEditing()
+
+        // Once the keyboard goes there is room again: the cards rest in place and don't scroll.
+        NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil, userInfo: [
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: keyboard),
+            UIResponder.keyboardAnimationDurationUserInfoKey: 0.0
+        ])
+        screen.view.layoutIfNeeded()
+        XCTAssertFalse(screen.cards.isScrollEnabled)
+        XCTAssertEqual(screen.cards.contentInset.top, 0)
+        XCTAssertEqual(screen.cards.contentOffset, .zero)
+        XCTAssertEqual(screen.panel.frame, try XCTUnwrap(screen.layout).picker)
     }
 
     func testCardsKeepAboveADockedKeyboardWhileTyping() async throws {
@@ -1166,6 +1206,27 @@ final class NotebookColorPickerScreenTests: XCTestCase {
         XCTAssertNotNil(screen.eyedropper, "A lift off the page picks nothing and waits.")
         XCTAssertTrue(second.accessibilityPerformEscape(), "VoiceOver's escape returns without a colour.")
         XCTAssertNil(screen.eyedropper)
+
+        // A drag that ends on the Cancel key picks nothing; so does a tap on it, or VoiceOver's action.
+        screen.startEyedropper()
+        let third = try XCTUnwrap(screen.eyedropper)
+        third.layoutIfNeeded()
+        let cancel = third.cancelKey.frame
+        XCTAssertTrue(third.bounds.contains(cancel), "The Cancel key is on screen.")
+        XCTAssertGreaterThan(cancel.minY, third.hintLabel.frame.maxY, "It lies below the hint.")
+        XCTAssertLessThanOrEqual(cancel.maxY, third.bounds.height - third.safeAreaInsets.bottom)
+        third.hover(at: CGPoint(x: third.bounds.width * 0.25, y: third.bounds.midY))
+        third.lift(at: CGPoint(x: cancel.midX, y: cancel.midY))
+        XCTAssertNil(screen.eyedropper, "Lifting over Cancel leaves.")
+        XCTAssertEqual(screen.color.rgb.quantized, picked, "Without picking the colour beneath.")
+        screen.startEyedropper()
+        try XCTUnwrap(screen.eyedropper).cancelKey.sendActions(for: .touchUpInside)
+        XCTAssertNil(screen.eyedropper, "Tapping Cancel leaves.")
+        screen.startEyedropper()
+        let action = try XCTUnwrap(screen.eyedropper?.accessibilityCustomActions?.first { $0.name == "Cancel" })
+        XCTAssertTrue(action.actionHandler?(action) ?? false)
+        XCTAssertNil(screen.eyedropper, "VoiceOver's Cancel action leaves.")
+        XCTAssertEqual(screen.color.rgb.quantized, picked)
         screen.startEyedropper()
         let escape = try XCTUnwrap(screen.keyCommands?.first)
         _ = screen.perform(try XCTUnwrap(escape.action))

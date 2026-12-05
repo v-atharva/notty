@@ -140,12 +140,23 @@ final class EditorColorModelTests: XCTestCase {
         XCTAssertEqual(EditorColorField.hue.value(from: "360"), 360)
         XCTAssertEqual(EditorColorField.hue.value(from: "015"), 15)
         for field in [EditorColorField.saturation, .brightness, .alpha] {
-            XCTAssertEqual(field.range, 0...100)
+            XCTAssertEqual(field.range.upperBound, 100)
             XCTAssertEqual(field.value(from: "101"), 100)
             XCTAssertEqual(field.value(from: "999"), 100)
-            XCTAssertEqual(field.value(from: "0"), 0)
             XCTAssertEqual(field.value(from: " 42 "), 42)
         }
+        for field in [EditorColorField.saturation, .brightness] {
+            XCTAssertEqual(field.range, 0...100)
+            XCTAssertEqual(field.value(from: "0"), 0)
+        }
+    }
+
+    func testAlphaNeverReachesZero() {
+        XCTAssertEqual(EditorColorField.alpha.range, 1...100)
+        XCTAssertEqual(EditorColorField.alpha.value(from: "0"), 1, "An ink with no alpha would draw nothing.")
+        XCTAssertEqual(EditorColorField.alpha.value(from: "000"), 1)
+        let color = EditorColorField.alpha.applying(1, to: EditorHSBColor(EditorInkColor(red: 0, green: 0, blue: 0)))
+        XCTAssertGreaterThan(color.alpha, 0)
     }
 
     func testFieldsRejectEmptyAndNonNumericEntries() {

@@ -26,7 +26,10 @@ struct NotebookCanvasControls {
     /// cannot delete one now. Nil for a host that offers no page deletion.
     let deletePage: ((Int) -> Bool)?
     /// The page filling the most of the paper in view, the one the Notebook menu offers to delete.
+    /// The paper comes to rest first, so the page offered is the one that stays in view.
     let mostVisiblePage: (() -> Int?)?
+    /// Marks a page, counted from zero, as the one a deletion is asked about, or clears the mark.
+    let markPage: ((Int?) -> Void)?
     let currentAvailability: () -> NotebookUndoAvailability
     let retire: (() -> Void)?
 
@@ -38,6 +41,7 @@ struct NotebookCanvasControls {
         applyRequestedPageCount: ((Int) -> Void)? = nil,
         deletePage: ((Int) -> Bool)? = nil,
         mostVisiblePage: (() -> Int?)? = nil,
+        markPage: ((Int?) -> Void)? = nil,
         currentAvailability: @escaping () -> NotebookUndoAvailability = { .unavailable },
         retire: (() -> Void)? = nil
     ) {
@@ -48,6 +52,7 @@ struct NotebookCanvasControls {
         self.applyRequestedPageCount = applyRequestedPageCount ?? applyPageCount
         self.deletePage = deletePage
         self.mostVisiblePage = mostVisiblePage
+        self.markPage = markPage
         self.currentAvailability = currentAvailability
         self.retire = retire
     }
@@ -56,9 +61,13 @@ struct NotebookCanvasControls {
 struct NotebookToolCompletion: Sendable {
     let generation: UInt64
     let pageCount: Int
-    let nearPaperEnd: Bool
+    /// The strokes the tool use added that reach the bottom fifth of the last page or below it.
+    let nearEndStrokes: Set<UUID>
     let capturedAt: Date
     let uptime: TimeInterval
+
+    /// Whether the tool use wrote near the end of the paper, which asks for another page.
+    var nearPaperEnd: Bool { !nearEndStrokes.isEmpty }
 }
 
 enum NotebookPaperMetrics {
@@ -66,13 +75,10 @@ enum NotebookPaperMetrics {
 
     static var geometry: PaperGeometry { PaperGeometry(pageWidth: pageWidth) }
 
-    static func isNearPaperEnd(_ drawing: PKDrawing, pageCount: Int) -> Bool {
-        guard pageCount > 0 else { return false }
-        let bounds = drawing.bounds
-        guard !bounds.isNull, !bounds.isInfinite, !bounds.isEmpty,
-              bounds.minX.isFinite, bounds.minY.isFinite,
-              bounds.maxX.isFinite, bounds.maxY.isFinite else { return false }
-        let threshold = CGFloat(geometry.pageHeight) * (CGFloat(pageCount) - 0.2)
-        return threshold.isFinite && bounds.maxY > threshold
+    /// Whether any of `strokes` reaches the bottom fifth of the last of `pageCount` pages or
+    /// below it. Only ink a tool use has just added asks for another page, so ink already resting
+    /// there, as on a page that moved up when a page before it was deleted, never does.
+    static func isNearPaperEnd(_ strokes: some Sequence<PKStroke>, pageCount: Int) -> Bool {
+        !geometry.strokesNearEnd(strokes, pageCount: pageCount).isEmpty
     }
 }
